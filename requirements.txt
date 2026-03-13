@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+geoalchemy2
+psycopg2-binary
+python-dotenv
+pydantic
+scikit-learn
+pandas
+numpy
+geopandas
+pytest
+httpx
+earthengine-api
+geemap
