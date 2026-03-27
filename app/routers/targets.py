@@ -1,13 +1,15 @@
 import csv
 import io
 import json
+from collections import defaultdict
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Target
+from ..models import PipelineRun, PredictionPoint, Target
 from ..schemas import TargetResponse, TargetStatusUpdate
 
 router = APIRouter(tags=["targets"])
@@ -47,6 +49,87 @@ def list_targets(
         )
 
     return {"type": "FeatureCollection", "features": features}
+
+
+@router.get("/prediction-points")
+def list_prediction_points(
+    run_id: str | None = None,
+    point_kind: str | None = Query(
+        default=None, pattern="^(raw_prediction|cluster_target)$"
+    ),
+    min_score: float | None = Query(default=None, ge=0.0, le=1.0),
+    db: Session = Depends(get_db),
+):
+    query = db.query(PredictionPoint)
+    if run_id:
+        try:
+            parsed_run_id = UUID(run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid run_id") from exc
+        query = query.filter_by(pipeline_run_id=parsed_run_id)
+    if point_kind:
+        query = query.filter_by(point_kind=point_kind)
+
+    points = query.order_by(PredictionPoint.created_at.desc()).all()
+    if min_score is not None:
+        points = [p for p in points if p.priority_score >= min_score]
+
+    features = []
+    for point in points:
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "id": str(point.id),
+                    "pipeline_run_id": str(point.pipeline_run_id),
+                    "priority_score": point.priority_score,
+                    "point_kind": point.point_kind,
+                    "cluster_id": point.cluster_id,
+                    "created_at": point.created_at.isoformat(),
+                },
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [point.longitude, point.latitude],
+                },
+            }
+        )
+
+    return {"type": "FeatureCollection", "features": features}
+
+
+@router.get("/prediction-points/runs")
+def list_prediction_point_runs(db: Session = Depends(get_db)):
+    points = db.query(PredictionPoint).all()
+    if not points:
+        return []
+
+    run_counts: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"raw_prediction": 0, "cluster_target": 0}
+    )
+    for point in points:
+        run_counts[str(point.pipeline_run_id)][point.point_kind] += 1
+
+    runs = (
+        db.query(PipelineRun)
+        .order_by(PipelineRun.run_at.desc())
+        .all()
+    )
+
+    return [
+        {
+            "run_id": str(run.id),
+            "run_at": run.run_at.isoformat(),
+            "model_used": run.model_used,
+            "status": run.status,
+            "seed_count": run.seed_count,
+            "targets_generated": run.targets_generated,
+            "notes": run.notes,
+            "raw_prediction_count": run_counts[str(run.id)]["raw_prediction"],
+            "cluster_target_count": run_counts[str(run.id)]["cluster_target"],
+        }
+        for run in runs
+        if str(run.id) in run_counts
+    ]
 
 
 @router.patch("/targets/{target_id}", response_model=TargetResponse)

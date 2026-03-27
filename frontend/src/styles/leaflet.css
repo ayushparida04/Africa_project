@@ -1,0 +1,36 @@
+@import 'leaflet/dist/leaflet.css';
+
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: var(--background);
+  z-index: 0;
+}
+
+.leaflet-popup-content-wrapper {
+  background: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid var(--border);
+}
+
+.leaflet-popup-tip {
+  background: var(--card);
+}
+
+.leaflet-tooltip {
+  background: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid var(--border);
+}
+
+.marker-pulse {
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}

@@ -30,6 +30,17 @@ class SeedFeatureCollection(BaseModel):
     features: list[SeedFeature]
 
 
+class RegionSelector(BaseModel):
+    country: str
+    state: str | None = None
+    district: str | None = None
+    bbox: list[float] | None = Field(default=None, min_length=4, max_length=4)
+
+
+class GEEPipelineRequest(BaseModel):
+    region: RegionSelector
+
+
 class TargetStatusUpdate(BaseModel):
     status: Literal["pending", "treated", "cleared"]
 

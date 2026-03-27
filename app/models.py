@@ -49,6 +49,24 @@ class Target(Base):
     )
 
 
+class PredictionPoint(Base):
+    __tablename__ = "prediction_points"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    pipeline_run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    priority_score: Mapped[float] = mapped_column(Float, nullable=False)
+    point_kind: Mapped[str] = mapped_column(String, nullable=False)
+    cluster_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    geom: Mapped[str] = mapped_column(Geometry("POINT", srid=4326), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False
+    )
+
+
 class PipelineRun(Base):
     __tablename__ = "pipeline_runs"
 

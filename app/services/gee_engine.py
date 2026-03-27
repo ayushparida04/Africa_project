@@ -28,10 +28,22 @@ class AedesEngine:
                     "GEE_SERVICE_ACCOUNT_EMAIL is required when using "
                     "GEE_SERVICE_ACCOUNT_FILE."
                 )
-            credentials = ee.ServiceAccountCredentials(
-                GEE_SERVICE_ACCOUNT_EMAIL, GEE_SERVICE_ACCOUNT_FILE
-            )
-            ee.Initialize(credentials, project=project_id)
+            try:
+                credentials = ee.ServiceAccountCredentials(
+                    GEE_SERVICE_ACCOUNT_EMAIL, GEE_SERVICE_ACCOUNT_FILE
+                )
+                ee.Initialize(credentials, project=project_id)
+            except FileNotFoundError as exc:
+                raise RuntimeError(
+                    "GEE credentials file was not found at "
+                    f"{GEE_SERVICE_ACCOUNT_FILE}. Mount the service account "
+                    "JSON into the container and try again."
+                ) from exc
+            except Exception as exc:
+                raise RuntimeError(
+                    "Failed to initialize Google Earth Engine with the "
+                    "configured service account credentials."
+                ) from exc
             return
 
         raise RuntimeError(
@@ -40,43 +52,50 @@ class AedesEngine:
             "your Earth Engine credentials into the container."
         )
 
-    def get_city_boundary(self, city_name: str, country: str = "Brazil"):
+    def get_country_boundary(self, country_name: str):
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
 
-        if country == "Brazil":
-            dataset = ee.FeatureCollection("FAO/GAUL/2015/level2")
-            roi = dataset.filter(ee.Filter.eq("ADM2_NAME", city_name))
-        elif country == "US":
-            dataset = ee.FeatureCollection("TIGER/2018/Places")
-            roi = dataset.filter(ee.Filter.eq("NAME", city_name))
-        else:
-            dataset = ee.FeatureCollection("FAO/GAUL/2015/level2")
-            roi = dataset.filter(ee.Filter.eq("ADM2_NAME", city_name))
+        dataset = ee.FeatureCollection("FAO/GAUL/2015/level0")
+        roi = dataset.filter(ee.Filter.eq("ADM0_NAME", country_name))
 
         if roi.size().getInfo() == 0:
-            raise ValueError(f"City '{city_name}' not found in the dataset.")
+            raise ValueError(f"Country '{country_name}' not found in GAUL dataset.")
 
         return roi
 
-    def get_state_boundary(self, state_name: str, country: str = "Brazil"):
+    def get_state_boundary(self, state_name: str):
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
 
-        if country == "Brazil":
-            dataset = ee.FeatureCollection("FAO/GAUL/2015/level1")
-            roi = dataset.filter(ee.Filter.eq("ADM1_NAME", state_name))
-        elif country == "US":
-            dataset = ee.FeatureCollection("TIGER/2018/States")
-            roi = dataset.filter(ee.Filter.eq("NAME", state_name))
-        else:
-            dataset = ee.FeatureCollection("FAO/GAUL/2015/level1")
-            roi = dataset.filter(ee.Filter.eq("ADM1_NAME", state_name))
+        dataset = ee.FeatureCollection("FAO/GAUL/2015/level1")
+        roi = dataset.filter(ee.Filter.eq("ADM1_NAME", state_name))
 
         if roi.size().getInfo() == 0:
-            raise ValueError(f"State '{state_name}' not found in the dataset.")
+            raise ValueError(f"State/province '{state_name}' not found in GAUL dataset.")
 
         return roi
+
+    def get_district_boundary(self, district_name: str):
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        dataset = ee.FeatureCollection("FAO/GAUL/2015/level2")
+        roi = dataset.filter(ee.Filter.eq("ADM2_NAME", district_name))
+
+        if roi.size().getInfo() == 0:
+            raise ValueError(f"District '{district_name}' not found in GAUL dataset.")
+
+        return roi
+
+    def roi_to_geometry(self, roi: Any):
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        try:
+            return ee.FeatureCollection(roi).geometry().bounds()
+        except Exception:
+            return ee.Geometry(roi).bounds()
 
     def get_bio_stack(
         self,
@@ -109,19 +128,26 @@ class AedesEngine:
         ndwi = s2.normalizedDifference(["B3", "B8"])
         ndbi = ndbi.updateMask(ndwi.lt(0.3))
 
-        landsat = (
-            ee.ImageCollection("LANDSAT/LC09/C02/T1_L2")
+        landsat_collection = (
+            ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
+            .merge(ee.ImageCollection("LANDSAT/LC09/C02/T1_L2"))
             .filterBounds(region)
             .filterDate(start_date, end_date)
-            .median()
-            .clip(region)
         )
-        thermal = (
-            landsat.select("ST_B10")
-            .multiply(0.00341802)
-            .add(149.0)
-            .subtract(273.15)
-            .rename("temp_c")
+        # Some region/date windows have no Landsat thermal scenes; fall back to a
+        # neutral constant temperature band so the pipeline can still run.
+        thermal = ee.Image(
+            ee.Algorithms.If(
+                landsat_collection.size().gt(0),
+                landsat_collection.median()
+                .select("ST_B10")
+                .multiply(0.00341802)
+                .add(149.0)
+                .subtract(273.15)
+                .rename("temp_c")
+                .clip(region),
+                ee.Image.constant(25.0).rename("temp_c").toFloat().clip(region),
+            )
         )
 
         rain = (
@@ -200,7 +226,7 @@ class AedesEngine:
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
 
-        roi_geom = ee.FeatureCollection(roi).geometry().bounds()
+        roi_geom = self.roi_to_geometry(roi)
         all_points = (
             positive_points
             if negative_points is None
@@ -258,3 +284,39 @@ class AedesEngine:
         classifier = classifier.setOutputMode("PROBABILITY")
         risk_map = training_stack.classify(classifier).clip(roi_geom)
         return risk_map.select("classification")
+
+    def extract_high_risk_points(
+        self,
+        risk_map: Any,
+        roi: Any,
+        threshold: float = 0.5,
+        scale: int = 30,
+        max_points: int = 5000,
+    ) -> list[dict]:
+        """Threshold the probability map and return centroids of high-risk pixels
+        as a list of dicts with longitude, latitude, and score."""
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        roi_geom = self.roi_to_geometry(roi)
+        high_risk = risk_map.gte(threshold).selfMask()
+
+        points = high_risk.sample(
+            region=roi_geom,
+            scale=scale,
+            numPixels=max_points,
+            geometries=True,
+            tileScale=4,
+        )
+
+        info = points.getInfo()
+        results: list[dict] = []
+        for feat in info.get("features", []):
+            coords = feat["geometry"]["coordinates"]
+            score = feat["properties"].get("classification", threshold)
+            results.append({
+                "longitude": coords[0],
+                "latitude": coords[1],
+                "score": float(score),
+            })
+        return results
