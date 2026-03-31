@@ -60,14 +60,14 @@ export const mockUsers: User[] = [
     email: 'field@malaria.org',
     password: 'password',
     role: 'field_worker',
-    name: 'Sarah Omondi',
+    name: 'ahmed Lamidi',
     token: 'mock-token-field-worker',
   },
   {
     email: 'admin@malaria.org',
     password: 'password',
     role: 'admin',
-    name: 'Dr. James Kamau',
+    name: 'Dr. Benjamin Jacob',
     token: 'mock-token-admin',
   },
   {

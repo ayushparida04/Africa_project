@@ -242,12 +242,32 @@ export async function postSeeds(
 
 // ── Admin Stats ─────────────────────────────────────────────────────
 
+export interface PipelineRunHistoryItem {
+  run_id: string;
+  run_at: string;
+  model_used: string;
+  seed_count: number;
+  targets_generated: number;
+  status: string;
+  notes: string | null;
+}
+
 export interface AdminStats {
   total_seeds: number;
   positive_seeds: number;
   negative_seeds: number;
   total_targets: number;
-  targets_by_status: { pending: number; treated: number; cleared: number };
+  targets_by_status: {
+    pending: number;
+    in_progress: number;
+    treated: number;
+    cleared: number;
+  };
+  total_prediction_points: number;
+  prediction_summary: { raw_prediction: number; cluster_target: number };
+  avg_priority_score: number;
+  total_pipeline_runs: number;
+  pipeline_runs_history: PipelineRunHistoryItem[];
   last_pipeline_run: {
     run_at: string;
     model_used: string;

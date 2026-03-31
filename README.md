@@ -1,140 +1,176 @@
-# Malaria Habitat Similarity Detection API
+# Africa project — Malaria habitat API & dashboard
 
-FastAPI backend for ingesting seed data, extracting mock satellite features,
-running a Random Forest or deterministic model, clustering high-risk points
-with DBSCAN, and exposing results via REST.
+FastAPI backend (PostGIS, Google Earth Engine) and a React (Vite) frontend. This README covers **Google Earth Engine (GEE) setup**, **environment variables**, **credentials**, and **how to run** the stack locally or with Docker.
 
-## Docker Setup
+---
+
+## Prerequisites
+
+- **Docker Desktop** (recommended for the full stack), *or*
+- **Python 3.11+**, **Node.js 20+**, and a **PostgreSQL 15+ database with PostGIS** if you run services on the host.
+- A **Google account** and (for server-side Earth Engine) a **Google Cloud project** with Earth Engine enabled.
+
+---
+
+## 1. Google Earth Engine: account and project
+
+### Personal / exploratory access
+
+1. Open [Google Earth Engine signup](https://earthengine.google.com/signup/) and request access with your Google account.
+2. Wait for approval (Google’s process varies by account type).
+
+This is mainly for using the Code Editor or interactive tools. **This app uses a service account in the backend**, so you still need the steps below for the API.
+
+### Cloud project + Earth Engine API (required for the backend)
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a **project**. Note the **Project ID** (e.g. `my-ee-project-123`). You will use it as `GEE_PROJECT_ID`.
+2. Open **APIs & Services → Library**, search for **Earth Engine API**, and **Enable** it for that project.
+3. Confirm Earth Engine is set up for that project using Google’s current onboarding (see [Earth Engine guides](https://developers.google.com/earth-engine/guides/access) if anything in the console has moved).
+
+---
+
+## 2. Service account and JSON key
+
+The backend initializes Earth Engine with [service account credentials](https://developers.google.com/earth-engine/guides/service_account).
+
+1. In Cloud Console: **IAM & Admin → Service Accounts → Create service account** (any sensible name).
+2. Grant roles that match your org’s policy. For Earth Engine, projects often use a role that allows Earth Engine access in that project (Google’s docs list current options).
+3. Open the new service account → **Keys → Add key → Create new key → JSON**. Download the file and **keep it private**.
+
+### Register the service account with Earth Engine
+
+Your service account **email** (from the JSON, field `client_email`) must be allowed to use Earth Engine. Follow Google’s guide: [Use a service account with Earth Engine](https://developers.google.com/earth-engine/guides/service_account) — including any step to **register** or **authorize** that identity for Earth Engine (the exact UI can change; the official guide is authoritative).
+
+Until that registration succeeds, `ee.Initialize` in the app will fail even with a valid key file.
+
+---
+
+## 3. Credentials folder (JSON key)
+
+The repository **ignores** the `credentials/` directory so keys are never committed.
+
+1. At the **repository root**, create a folder named `credentials`.
+2. Place your downloaded JSON key inside it, e.g. `credentials/gee-service-account.json`.
+3. Do not rename fields inside the JSON; the app only needs the file path and the service account email in the environment.
+
+**Docker:** `docker-compose.yml` mounts `./credentials` read-only at `/app/credentials` inside the API container. Use a path like `/app/credentials/gee-service-account.json` in `.env` when running with Compose.
+
+**Local Python (no Docker API container):** use a path relative to where you start the app, e.g. `credentials/gee-service-account.json`, or an absolute path on your machine.
+
+---
+
+## 4. Environment variables
+
+1. Copy the example file:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Edit `.env`. Meaning of each variable:
+
+   | Variable | Description |
+   |----------|-------------|
+   | `DATABASE_URL` | SQLAlchemy URL for PostGIS. **Docker Compose:** use host `db` and port `5432` (see `.env.example`). **Local API + DB on host:** use `localhost` instead of `db`. |
+   | `ENVIRONMENT` | e.g. `development` (use `test` only when running tests; tests override DB). |
+   | `DEBUG` | `true` or `false`. |
+   | `GEE_PROJECT_ID` | Google Cloud **Project ID** with Earth Engine enabled. |
+   | `GEE_SERVICE_ACCOUNT_EMAIL` | The `client_email` value from the JSON key file. |
+   | `GEE_SERVICE_ACCOUNT_FILE` | Filesystem path to the JSON key (see §3). |
+
+Example **Docker** values for GEE paths:
+
+```env
+GEE_PROJECT_ID=your-gcp-project-id
+GEE_SERVICE_ACCOUNT_EMAIL=your-sa@your-gcp-project-id.iam.gserviceaccount.com
+GEE_SERVICE_ACCOUNT_FILE=/app/credentials/gee-service-account.json
+```
+
+Example **local** (Windows paths can use forward slashes):
+
+```env
+DATABASE_URL=postgresql+psycopg2://postgres:password@localhost:5432/malaria_db
+GEE_SERVICE_ACCOUNT_FILE=credentials/gee-service-account.json
+```
+
+The app loads `.env` automatically via `python-dotenv` (`app/config.py`).
+
+---
+
+## 5. Run everything with Docker Compose
+
+From the **repository root**:
 
 ```bash
 docker compose up --build
 ```
 
-The API runs on `http://localhost:8000`.
+- **Frontend:** http://localhost:3000 — nginx serves the built SPA and proxies `/api` to the API.
+- **API:** http://localhost:8000 — FastAPI.
+- **Interactive docs:** http://localhost:8000/docs (or via the frontend nginx proxy as configured in `frontend/nginx.conf`).
+- **Database:** PostGIS on host port `5432` (user/password/db match `docker-compose.yml` unless you changed them).
 
-## Load Kenya Seed Data
+Ensure `.env` uses `DATABASE_URL` with hostname **`db`** when the API runs inside Compose (as in `.env.example`).
 
-Once the stack is running:
+---
 
-```bash
-curl -X POST http://localhost:8000/seeds \
-  -H "Content-Type: application/json" \
-  --data-binary @kenya_seeds.geojson
-```
+## 6. Run locally without Docker (API + frontend on host)
 
-To see a minimal payload example:
+You need PostGIS reachable at the URL in `DATABASE_URL`.
 
-```bash
-curl http://localhost:8000/seeds/sample
-```
+### Database only via Docker
 
-## Trigger the Pipeline
+If you only want Postgres in Docker:
 
 ```bash
-curl -X POST http://localhost:8000/pipeline/trigger
+docker compose up db
 ```
 
-## Connect to PostGIS Directly
+Then set in `.env`:
+
+```env
+DATABASE_URL=postgresql+psycopg2://postgres:password@localhost:5432/malaria_db
+```
+
+### Backend
 
 ```bash
-docker compose exec db psql -U postgres -d malaria_db
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-## Example Curl Commands
+Run these commands from the **repository root** so `app` resolves correctly.
 
-### GET /health
-```bash
-curl http://localhost:8000/health
-```
-
-### POST /seeds
-```bash
-curl -X POST http://localhost:8000/seeds \
-  -H "Content-Type: application/json" \
-  --data-binary @kenya_seeds.geojson
-```
-
-### GET /seeds
-```bash
-curl http://localhost:8000/seeds
-curl "http://localhost:8000/seeds?label=1"
-```
-
-### POST /pipeline/trigger
-```bash
-curl -X POST http://localhost:8000/pipeline/trigger
-```
-
-### POST /pipeline/ingest
-```bash
-curl -X POST http://localhost:8000/pipeline/ingest
-```
-
-### POST /pipeline/gee/trigger
-```bash
-curl -X POST http://localhost:8000/pipeline/gee/trigger \
-  -H "Content-Type: application/json" \
-  --data-binary @kenya_seeds.geojson
-```
-
-### GET /pipeline/gee/status/{job_id}
-```bash
-curl http://localhost:8000/pipeline/gee/status/<JOB_ID>
-```
-
-### GET /targets
-```bash
-curl http://localhost:8000/targets
-curl "http://localhost:8000/targets?status=pending&min_score=0.6"
-```
-
-### PATCH /targets/{id}
-```bash
-curl -X PATCH http://localhost:8000/targets/<TARGET_ID> \
-  -H "Content-Type: application/json" \
-  -d '{"status":"treated"}'
-```
-
-### GET /targets/export
-```bash
-curl "http://localhost:8000/targets/export?format=csv" -o targets.csv
-curl "http://localhost:8000/targets/export?format=geojson" -o targets.geojson
-```
-
-### GET /admin/stats
-```bash
-curl http://localhost:8000/admin/stats
-```
-
-## Optional: Google Earth Engine (GEE)
-
-If you have limited local compute, you can run the Random Forest pipeline in GEE.
-The adapted engine lives at `app/services/gee_engine.py` (class `AedesEngine`).
-
-Setup steps (once per environment):
+### Frontend
 
 ```bash
-pip install earthengine-api geemap
-earthengine authenticate
+cd frontend
+npm ci --legacy-peer-deps
+npm run dev
 ```
 
-Then import and use `AedesEngine` from a separate script or notebook to
-build the bio-stack and produce a risk map in GEE.
+Vite serves the app (default **http://localhost:5173**) and proxies `/api` to **http://localhost:8000** (`frontend/vite.config.ts`).
 
-### Running GEE inside Docker
+---
 
-Use a service account JSON and set:
+## 7. Tests
 
+With `ENVIRONMENT=test`, the test suite uses an in-memory SQLite URL (see `tests/conftest.py`). From the repo root:
+
+```bash
+pytest
 ```
-GEE_SERVICE_ACCOUNT_EMAIL=your-service-account@your-project.iam.gserviceaccount.com
-GEE_SERVICE_ACCOUNT_FILE=/app/credentials/gee-service-account.json
-```
 
-Mount the JSON into the container (example):
+---
 
-```
-services:
-  api:
-    volumes:
-      - ./credentials:/app/credentials:ro
-```
+## 8. Troubleshooting
+
+- **`GEE credentials file was not found`:** Check `GEE_SERVICE_ACCOUNT_FILE` matches the real path; in Docker, the file must be under the mounted `credentials/` folder and the path should start with `/app/credentials/`.
+- **`GEE_SERVICE_ACCOUNT_EMAIL is required`:** Set it to the JSON’s `client_email`.
+- **Earth Engine init / permission errors:** Confirm the Earth Engine API is enabled on `GEE_PROJECT_ID` and the service account is registered for Earth Engine per Google’s docs.
+- **Database connection errors:** Wait for PostGIS to finish starting; ensure `DATABASE_URL` host is `db` (Compose) or `localhost` (local API).
+
+For API behavior and routes, use **http://localhost:8000/docs** while the backend is running.

@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import PipelineRun, Seed, Target
+from ..models import PipelineRun, PredictionPoint, Seed, Target
 
 router = APIRouter(tags=["admin"])
 
@@ -16,14 +17,44 @@ def admin_stats(db: Session = Depends(get_db)):
 
     targets = db.query(Target).all()
     total_targets = len(targets)
-    targets_by_status = {"pending": 0, "treated": 0, "cleared": 0}
+    targets_by_status = {"pending": 0, "in_progress": 0, "treated": 0, "cleared": 0}
     for target in targets:
         if target.status in targets_by_status:
             targets_by_status[target.status] += 1
 
-    last_run = (
-        db.query(PipelineRun).order_by(PipelineRun.run_at.desc()).first()
+    prediction_counts = (
+        db.query(
+            PredictionPoint.point_kind,
+            func.count(PredictionPoint.id),
+        )
+        .group_by(PredictionPoint.point_kind)
+        .all()
     )
+    prediction_summary = {"raw_prediction": 0, "cluster_target": 0}
+    for kind, count in prediction_counts:
+        if kind in prediction_summary:
+            prediction_summary[kind] = count
+    total_prediction_points = sum(prediction_summary.values())
+
+    pipeline_runs = (
+        db.query(PipelineRun)
+        .order_by(PipelineRun.run_at.asc())
+        .all()
+    )
+    pipeline_runs_history = [
+        {
+            "run_id": str(run.id),
+            "run_at": run.run_at.isoformat(),
+            "model_used": run.model_used,
+            "seed_count": run.seed_count,
+            "targets_generated": run.targets_generated,
+            "status": run.status,
+            "notes": run.notes,
+        }
+        for run in pipeline_runs
+    ]
+
+    last_run = pipeline_runs[-1] if pipeline_runs else None
     last_pipeline_run = (
         {
             "run_at": last_run.run_at.isoformat(),
@@ -34,6 +65,12 @@ def admin_stats(db: Session = Depends(get_db)):
         else None
     )
 
+    avg_priority = 0.0
+    if targets:
+        avg_priority = round(
+            sum(t.priority_score for t in targets) / len(targets), 3
+        )
+
     model_mode = "random_forest" if total_seeds > 50 else "deterministic"
 
     return {
@@ -42,6 +79,11 @@ def admin_stats(db: Session = Depends(get_db)):
         "negative_seeds": negative_seeds,
         "total_targets": total_targets,
         "targets_by_status": targets_by_status,
+        "total_prediction_points": total_prediction_points,
+        "prediction_summary": prediction_summary,
+        "avg_priority_score": avg_priority,
+        "total_pipeline_runs": len(pipeline_runs),
+        "pipeline_runs_history": pipeline_runs_history,
         "last_pipeline_run": last_pipeline_run,
         "model_mode": model_mode,
     }

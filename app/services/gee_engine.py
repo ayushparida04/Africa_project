@@ -180,6 +180,7 @@ class AedesEngine:
             )
             .filter(ee.Filter.eq("instrumentMode", "IW"))
         )
+        print(sentinel1.getInfo()) #show data
         sar_raw = sentinel1.select("VV").min().clip(region)
         sar_smooth = sar_raw.focal_median(50, "circle", "meters")
         puddle_mask = sar_smooth.lt(-18).rename("standing_water")
