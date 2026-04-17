@@ -1,6 +1,7 @@
 from datetime import datetime
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from geoalchemy2.elements import WKTElement
 from sqlalchemy.orm import Session
 
@@ -88,6 +89,15 @@ def list_seeds(
         )
 
     return {"type": "FeatureCollection", "features": features}
+
+
+@router.delete("/seeds/{seed_id}", status_code=204)
+def delete_seed(seed_id: UUID, db: Session = Depends(get_db)):
+    seed = db.query(Seed).filter(Seed.id == seed_id).first()
+    if not seed:
+        raise HTTPException(status_code=404, detail="Seed not found.")
+    db.delete(seed)
+    db.commit()
 
 
 @router.get("/seeds/sample")

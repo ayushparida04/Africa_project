@@ -195,6 +195,10 @@ function seedToGroundTruth(f: ApiSeedFeature): GroundTruthPoint {
   };
 }
 
+export async function deleteSeed(id: string): Promise<void> {
+  await apiFetch<void>(`/seeds/${id}`, { method: 'DELETE' });
+}
+
 export async function fetchSeeds(label?: 0 | 1): Promise<GroundTruthPoint[]> {
   const query = label !== undefined ? `?label=${label}` : '';
   const data = await apiFetch<ApiSeedCollection>(`/seeds${query}`);
@@ -280,6 +284,11 @@ export async function fetchAdminStats(): Promise<AdminStats> {
   return apiFetch<AdminStats>('/admin/stats');
 }
 
+export async function fetchPipelineRunHistory(): Promise<PipelineRunHistoryItem[]> {
+  const stats = await apiFetch<AdminStats>('/admin/stats');
+  return stats.pipeline_runs_history;
+}
+
 // ── Pipeline ────────────────────────────────────────────────────────
 
 export interface PipelineTriggerResult {
@@ -324,6 +333,7 @@ export interface GEETargetFeature {
 
 export interface GEEPipelineResult {
   status: string;
+  model_used?: string;
   run_id: string;
   seed_count: number;
   high_risk_pixels: number;
@@ -339,13 +349,22 @@ export interface GEEPipelineResult {
   };
 }
 
-export async function triggerGEEPipeline(region: {
+type PipelineRegion = {
   country: string;
   state?: string;
   district?: string;
   bbox?: [number, number, number, number];
-}): Promise<GEEPipelineResult> {
+};
+
+export async function triggerGEEPipeline(region: PipelineRegion): Promise<GEEPipelineResult> {
   return apiFetch<GEEPipelineResult>('/pipeline/gee/trigger', {
+    method: 'POST',
+    body: JSON.stringify({ region }),
+  });
+}
+
+export async function triggerSAMPipeline(region: PipelineRegion): Promise<GEEPipelineResult> {
+  return apiFetch<GEEPipelineResult>('/pipeline/sam/trigger', {
     method: 'POST',
     body: JSON.stringify({ region }),
   });
