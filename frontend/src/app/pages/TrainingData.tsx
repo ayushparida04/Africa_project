@@ -183,9 +183,9 @@ export default function TrainingData() {
     setDeleteId(id);
   };
   
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (deleteId) {
-      deleteGroundTruthPoint(deleteId);
+      await deleteGroundTruthPoint(deleteId);
       setExistingPoints(getAllGroundTruthPoints());
       setDeleteId(null);
     }

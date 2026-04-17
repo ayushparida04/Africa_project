@@ -52,6 +52,7 @@ export default function HabitatMap({ habitats, selectedHabitat, onHabitatClick }
     
     // Add new markers
     habitats.forEach((habitat) => {
+      if (!habitat.coordinates?.lat || !habitat.coordinates?.lng) return;
       const color = getMarkerColor(habitat);
       const isHighRisk = habitat.risk_level === 'high' && habitat.status === 'pending';
       
