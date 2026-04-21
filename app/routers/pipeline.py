@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -13,9 +14,11 @@ from ..services.clustering import cluster_high_risk
 from ..services.feature_extractor import extract_features
 from ..services.gee_engine import AedesEngine
 from ..services.model_service import score_deterministic, score_with_random_forest
+from ..services.sam_engine import REFERENCE_POLYGONS, run_sam_detection
 
 router = APIRouter(tags=["pipeline"])
 GEE_JOBS: dict[str, dict[str, str | int]] = {}
+logger = logging.getLogger(__name__)
 
 
 @router.post("/pipeline/ingest")
@@ -130,6 +133,13 @@ def trigger_gee_pipeline(
             status_code=422, detail="No training seeds in database. Upload seeds first."
         )
 
+    if len(seeds) < 50:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Not enough training data for Random Forest ({len(seeds)} seeds). "
+                   "Need at least 50. Use the SAM deterministic model instead.",
+        )
+
     pos_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 1]
     neg_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 0]
     if not pos_coords:
@@ -188,9 +198,10 @@ def trigger_gee_pipeline(
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("GEE RF pipeline failed: %s", exc)
         raise HTTPException(
             status_code=503,
-            detail="Earth Engine processing failed for the selected region/date range.",
+            detail=f"Earth Engine processing failed: {exc}",
         ) from exc
 
     clusters = cluster_high_risk(high_risk_points, eps=0.001, min_samples=3)
@@ -333,3 +344,216 @@ def gee_status(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
     return {"job_id": job_id, **job}
+
+
+@router.post("/pipeline/sam/trigger")
+def trigger_sam_pipeline(
+    payload: GEEPipelineRequest, db: Session = Depends(get_db)
+):
+    """
+    Deterministic SAM (Spectral Angle Mapper) pipeline.
+    Triggered when seed count < 50 (not enough data for Random Forest).
+
+    The confirmed habitat seeds (label=1) are converted to small polygon
+    buffers and used as the spectral reference for SAM — matching the
+    Colab notebook's habitat_polygons input.  SAM then finds all pixels
+    in the target region that are spectrally similar to those confirmed sites.
+    """
+    if not GEE_PROJECT_ID:
+        raise HTTPException(
+            status_code=400,
+            detail="GEE_PROJECT_ID is not configured. SAM analysis requires Google Earth Engine.",
+        )
+
+    region = payload.region
+    bbox   = region.bbox
+    if not bbox:
+        raise HTTPException(
+            status_code=422,
+            detail="A bounding box (bbox) is required for SAM analysis.",
+        )
+
+    # ── Build reference polygons from confirmed habitat seeds (label=1) ───────
+    # Each point seed becomes a ~100 m × 100 m polygon box, matching the
+    # habitat_polygons format expected by compute_mean_signature_across_polygons.
+    BUFFER = 0.0005   # degrees ≈ 55 m at the equator
+    pos_seeds = db.query(Seed).filter(Seed.label == 1).all()
+    all_seeds = db.query(Seed).all()
+    seed_count = len(all_seeds)
+
+    if pos_seeds:
+        ref_polygons = [
+            [
+                [s.longitude - BUFFER, s.latitude - BUFFER],
+                [s.longitude + BUFFER, s.latitude - BUFFER],
+                [s.longitude + BUFFER, s.latitude + BUFFER],
+                [s.longitude - BUFFER, s.latitude + BUFFER],
+                [s.longitude - BUFFER, s.latitude - BUFFER],   # close ring
+            ]
+            for s in pos_seeds
+        ]
+        logger.info(
+            "SAM: using %d confirmed habitat seeds as reference polygons", len(pos_seeds)
+        )
+    else:
+        # No seeds at all — fall back to hardcoded region polygons
+        region_name  = region.district or region.state or ""
+        ref_polygons = REFERENCE_POLYGONS.get(region_name)
+        if not ref_polygons:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "No ground truth data found and no fallback polygons configured "
+                    f"for '{region_name}'. Upload at least one confirmed habitat point."
+                ),
+            )
+        logger.info("SAM: no seeds found, using hardcoded fallback polygons for %s", region_name)
+
+    # ── Run SAM detection ─────────────────────────────────────────────────────
+    try:
+        engine = AedesEngine(GEE_PROJECT_ID)  # noqa: F841 — initialises ee
+        high_risk_points = run_sam_detection(
+            bbox=list(bbox),
+            reference_polygons=ref_polygons,
+            similarity_threshold=0.75,
+            max_points=1000,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("SAM pipeline failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"SAM pipeline failed: {exc}",
+        ) from exc
+
+    clusters = cluster_high_risk(high_risk_points, eps=0.00225, min_samples=1)
+
+    # ── Persist run ───────────────────────────────────────────────────────────
+    run = PipelineRun(
+        model_used="sam_deterministic",
+        seed_count=seed_count,
+        targets_generated=len(clusters),
+        status="success",
+        notes=(
+            f"SAM deterministic pipeline ({region.country}"
+            f"{', ' + region.state if region.state else ''}"
+            f"{', ' + region.district if region.district else ''}): "
+            f"{len(pos_seeds)} reference habitats → "
+            f"{len(high_risk_points)} detections → {len(clusters)} clusters"
+        ),
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    prediction_points: list[PredictionPoint] = []
+    for point in high_risk_points:
+        prediction_points.append(
+            PredictionPoint(
+                pipeline_run_id=run.id,
+                longitude=point["longitude"],
+                latitude=point["latitude"],
+                priority_score=point["score"],
+                point_kind="raw_prediction",
+                cluster_id=None,
+                geom=WKTElement(
+                    f"POINT({point['longitude']} {point['latitude']})", srid=4326
+                ),
+                created_at=datetime.utcnow(),
+            )
+        )
+    for cluster in clusters:
+        prediction_points.append(
+            PredictionPoint(
+                pipeline_run_id=run.id,
+                longitude=cluster["longitude"],
+                latitude=cluster["latitude"],
+                priority_score=cluster["priority_score"],
+                point_kind="cluster_target",
+                cluster_id=cluster["cluster_id"],
+                geom=WKTElement(
+                    f"POINT({cluster['longitude']} {cluster['latitude']})", srid=4326
+                ),
+                created_at=datetime.utcnow(),
+            )
+        )
+
+    if prediction_points:
+        db.add_all(prediction_points)
+        db.commit()
+
+    targets: list[Target] = []
+    for cluster in clusters:
+        target = Target(
+            longitude=cluster["longitude"],
+            latitude=cluster["latitude"],
+            priority_score=cluster["priority_score"],
+            status="pending",
+            cluster_id=cluster["cluster_id"],
+            geom=WKTElement(
+                f"POINT({cluster['longitude']} {cluster['latitude']})", srid=4326
+            ),
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        targets.append(target)
+
+    if targets:
+        db.add_all(targets)
+        db.commit()
+
+    geojson_features = [
+        {
+            "type": "Feature",
+            "properties": {
+                "id": str(t.id),
+                "priority_score": t.priority_score,
+                "cluster_id": t.cluster_id,
+            },
+            "geometry": {"type": "Point", "coordinates": [t.longitude, t.latitude]},
+        }
+        for t in targets
+    ]
+    high_risk_geojson_features = [
+        {
+            "type": "Feature",
+            "properties": {
+                "id": f"sam-{i}",
+                "priority_score": p["score"],
+                "cluster_id": None,
+            },
+            "geometry": {"type": "Point", "coordinates": [p["longitude"], p["latitude"]]},
+        }
+        for i, p in enumerate(high_risk_points, start=1)
+    ]
+
+    job_id = str(uuid4())
+    GEE_JOBS[job_id] = {
+        "status": "completed",
+        "model": "sam_deterministic",
+        "detections": len(high_risk_points),
+        "targets_generated": len(targets),
+        "run_id": str(run.id),
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    return {
+        "status": "completed",
+        "model_used": "sam_deterministic",
+        "run_id": str(run.id),
+        "seed_count": seed_count,
+        "high_risk_pixels": len(high_risk_points),
+        "targets_generated": len(clusters),
+        "job_id": job_id,
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": geojson_features,
+        },
+        "high_risk_geojson": {
+            "type": "FeatureCollection",
+            "features": high_risk_geojson_features,
+        },
+    }

@@ -107,12 +107,12 @@ export default function MapView() {
 
   const filteredHabitats = useMemo(() => {
     let result = habitats;
-    
+
     // Filter by status
     if (statusFilter !== 'all') {
       result = result.filter((h) => h.status === statusFilter);
     }
-    
+
     // Filter by search query
     if (searchQuery) {
       const query = searchQuery.toLowerCase();
@@ -123,45 +123,45 @@ export default function MapView() {
           h.run_label?.toLowerCase().includes(query)
       );
     }
-    
+
     return result;
   }, [habitats, statusFilter, searchQuery]);
-  
+
   const handleHabitatClick = (habitat: Habitat) => {
     setSelectedHabitat(habitat);
     setNotes(habitat.notes);
     setUploadedPhoto(habitat.proof_photo || null);
   };
-  
+
   const handleStatusChange = async (newStatus: Habitat['status']) => {
     if (!selectedHabitat || selectedHabitat.source !== 'target') return;
-    
+
     const updated = await updateHabitatStatus(selectedHabitat.id, newStatus);
     if (updated) {
       setSelectedHabitat(updated);
       setDataVersion((version) => version + 1);
     }
   };
-  
+
   const handleSaveNotes = () => {
     if (!selectedHabitat || selectedHabitat.source !== 'target') return;
-    
+
     const updated = updateHabitatNotes(selectedHabitat.id, notes);
     if (updated) {
       setSelectedHabitat(updated);
       setDataVersion((version) => version + 1);
     }
   };
-  
+
   const handleMarkAsTreated = () => {
     if (!selectedHabitat || selectedHabitat.source !== 'target') return;
-    
+
     // Check if photo has been uploaded and saved
     if (!selectedHabitat.proof_photo && !uploadedPhoto) {
       setShowPhotoRequiredDialog(true);
       return;
     }
-    
+
     // If photo is uploaded but not saved, save it first
     if (uploadedPhoto && uploadedPhoto !== selectedHabitat.proof_photo) {
       const photoUpdated = updateHabitatPhoto(selectedHabitat.id, uploadedPhoto);
@@ -170,11 +170,11 @@ export default function MapView() {
         setDataVersion((version) => version + 1);
       }
     }
-    
+
     // Now mark as treated
     handleStatusChange('treated');
   };
-  
+
   const handleExport = async (format: 'csv' | 'geojson') => {
     if (format === 'csv') {
       const csv = [
@@ -214,7 +214,7 @@ export default function MapView() {
       URL.revokeObjectURL(url);
     }
   };
-  
+
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -225,13 +225,13 @@ export default function MapView() {
       reader.readAsDataURL(file);
     }
   };
-  
+
   const handleSavePhoto = () => {
     if (!selectedHabitat || selectedHabitat.source !== 'target' || !uploadedPhoto) {
       setShowPhotoRequiredDialog(true);
       return;
     }
-    
+
     const updated = updateHabitatPhoto(selectedHabitat.id, uploadedPhoto);
     if (updated) {
       setSelectedHabitat(updated);
@@ -239,11 +239,11 @@ export default function MapView() {
       setDataVersion((version) => version + 1);
     }
   };
-  
+
   return (
     <div className="flex flex-col h-screen">
       <Navbar />
-      
+
       <div className="flex-1 relative">
         {/* Toolbar */}
         <div className="absolute top-4 left-4 right-4 z-[1000] flex gap-3">
@@ -257,7 +257,7 @@ export default function MapView() {
                 className="pl-10 bg-[#0D1117] border-[#30363D] text-[#E6EDF3]"
               />
             </div>
-            
+
             <Select value={statusFilter} onValueChange={setStatusFilter}>
               <SelectTrigger className="w-48 bg-[#0D1117] border-[#30363D] text-[#E6EDF3]">
                 <SelectValue placeholder="Filter by status" />
@@ -302,7 +302,7 @@ export default function MapView() {
                 ))}
               </SelectContent>
             </Select>
-            
+
             <div className="flex gap-2">
               <Button
                 variant="outline"
@@ -325,14 +325,14 @@ export default function MapView() {
             </div>
           </div>
         </div>
-        
+
         {/* Map */}
         <HabitatMap
           habitats={filteredHabitats}
           selectedHabitat={selectedHabitat}
           onHabitatClick={handleHabitatClick}
         />
-        
+
         {/* Side panel */}
         {selectedHabitat && (
           <div className="absolute top-4 right-4 bottom-4 w-96 bg-[#161B22] border border-[#30363D] rounded-lg shadow-xl z-[1000] overflow-hidden flex flex-col">
@@ -347,17 +347,17 @@ export default function MapView() {
                 <X className="w-4 h-4" />
               </Button>
             </div>
-            
+
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
               <div>
                 <div className="font-mono text-sm text-[#8B949E] mb-1">Habitat ID</div>
                 <div className="font-mono text-lg text-[#E6EDF3]">{selectedHabitat.id}</div>
               </div>
-              
+
               <div>
                 <div className="font-mono text-sm text-[#8B949E] mb-1">Coordinates</div>
                 <div className="font-mono text-sm text-[#E6EDF3]">
-                  {selectedHabitat.coordinates.lat.toFixed(6)}, {selectedHabitat.coordinates.lng.toFixed(6)}
+                  {selectedHabitat.coordinates?.lat?.toFixed?.(6) ?? 'N/A'}, {selectedHabitat.coordinates?.lng?.toFixed?.(6) ?? 'N/A'}
                 </div>
               </div>
 
@@ -367,8 +367,8 @@ export default function MapView() {
                   {selectedHabitat.source === 'prediction_raw'
                     ? 'Saved Raw Prediction'
                     : selectedHabitat.source === 'prediction_clustered'
-                    ? 'Saved Clustered Prediction'
-                    : 'Operational Target'}
+                      ? 'Saved Clustered Prediction'
+                      : 'Operational Target'}
                 </div>
               </div>
 
@@ -378,31 +378,29 @@ export default function MapView() {
                   <div className="text-sm text-[#E6EDF3]">{selectedHabitat.run_label}</div>
                 </div>
               )}
-              
+
               <div className="flex gap-3">
                 <div className="flex-1">
                   <div className="text-sm text-[#8B949E] mb-1">Probability</div>
-                  <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${
-                    selectedHabitat.probability >= 85
+                  <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${selectedHabitat.probability >= 85
                       ? 'bg-[#F85149]/20 text-[#F85149]'
                       : 'bg-[#D29922]/20 text-[#D29922]'
-                  }`}>
+                    }`}>
                     {selectedHabitat.probability}% Risk
                   </div>
                 </div>
-                
+
                 <div className="flex-1">
                   <div className="text-sm text-[#8B949E] mb-1">Risk Level</div>
-                  <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${
-                    selectedHabitat.risk_level === 'high'
+                  <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${selectedHabitat.risk_level === 'high'
                       ? 'bg-[#F85149]/20 text-[#F85149]'
                       : 'bg-[#D29922]/20 text-[#D29922]'
-                  }`}>
+                    }`}>
                     {selectedHabitat.risk_level.toUpperCase()}
                   </div>
                 </div>
               </div>
-              
+
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Last Updated</div>
                 <div className="text-sm text-[#E6EDF3]">
@@ -428,12 +426,12 @@ export default function MapView() {
                       </SelectContent>
                     </Select>
                   </div>
-                  
+
                   <div>
                     <div className="text-sm text-[#8B949E] mb-1">Assigned Team</div>
                     <div className="text-[#E6EDF3]">{selectedHabitat.assigned_team}</div>
                   </div>
-                  
+
                   <div>
                     <Label htmlFor="notes" className="text-[#E6EDF3]">Verification Notes</Label>
                     <Textarea
@@ -444,7 +442,7 @@ export default function MapView() {
                       className="mt-2 bg-[#0D1117] border-[#30363D] text-[#E6EDF3] min-h-[100px]"
                     />
                   </div>
-                  
+
                   <div className="flex gap-2">
                     <Button
                       onClick={handleSaveNotes}
@@ -461,14 +459,14 @@ export default function MapView() {
                       Mark as Treated
                     </Button>
                   </div>
-                  
+
                   <div className="mt-4">
                     <Label htmlFor="photo" className="text-[#E6EDF3]">
                       Proof Photo {selectedHabitat.status !== 'treated' && <span className="text-[#F85149]">*</span>}
                     </Label>
                     <div className="text-xs text-[#8B949E] mt-1 mb-2">
-                      {selectedHabitat.status !== 'treated' 
-                        ? 'Required before marking as treated' 
+                      {selectedHabitat.status !== 'treated'
+                        ? 'Required before marking as treated'
                         : 'Photo proof on file'}
                     </div>
                     <div className="mt-2">
@@ -517,7 +515,7 @@ export default function MapView() {
             </div>
           </div>
         )}
-        
+
         {/* Photo required dialog */}
         <AlertDialog open={showPhotoRequiredDialog} onOpenChange={setShowPhotoRequiredDialog}>
           <AlertDialogContent className="bg-[#161B22] border-[#30363D]">

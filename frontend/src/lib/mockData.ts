@@ -42,6 +42,8 @@ export interface PipelineRun {
   status: 'completed' | 'running' | 'failed';
   tiles: number;
   duration_seconds: number;
+  model_used?: string;
+  targets_generated?: number;
   steps: {
     ingest: 'completed' | 'running' | 'failed' | 'pending';
     predict: 'completed' | 'running' | 'failed' | 'pending';

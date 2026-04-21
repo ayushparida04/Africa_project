@@ -4,6 +4,7 @@ import {
   updateHabitatStatusApi,
   fetchSeeds,
   postSeeds,
+  deleteSeed,
 } from './api';
 
 let habitats: Habitat[] = [...mockHabitats];
@@ -127,7 +128,16 @@ export async function addGroundTruthPoints(
   return newPoints;
 }
 
-export function deleteGroundTruthPoint(id: string): boolean {
+export async function deleteGroundTruthPoint(id: string): Promise<boolean> {
+  if (await checkApi()) {
+    try {
+      await deleteSeed(id);
+      groundTruthPoints = await fetchSeeds();
+      return true;
+    } catch {
+      /* fall through to local delete */
+    }
+  }
   const initialLength = groundTruthPoints.length;
   groundTruthPoints = groundTruthPoints.filter((p) => p.id !== id);
   return groundTruthPoints.length < initialLength;

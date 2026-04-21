@@ -1,13 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router';
-import { LayoutDashboard, Database, ChevronDown, ChevronUp, Image as ImageIcon, Play, Loader2, FlaskConical, Crosshair, BarChart3 } from 'lucide-react';
+import { LayoutDashboard, Database, ChevronDown, ChevronUp, Image as ImageIcon, Play, Loader2, FlaskConical, Crosshair } from 'lucide-react';
 import Navbar from '../components/Navbar';
 import LocationSelector, { type SelectedRegion } from '../components/LocationSelector';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
-import { PieChart, Pie, Cell, ResponsiveContainer, XAxis, YAxis, CartesianGrid, Tooltip, Bar, BarChart } from 'recharts';
 import { Habitat } from '../../lib/mockData';
 import { loadHabitats } from '../../lib/habitatStore';
 import { fetchAdminStats, triggerGEEPipeline, type AdminStats, type GEEPipelineResult } from '../../lib/api';
@@ -55,37 +54,14 @@ export default function Dashboard() {
   const pending = apiStats ? apiStats.targets_by_status.pending : 0;
   const totalTargets = apiStats ? apiStats.total_targets : 0;
 
-  const statusBreakdown = (() => {
-    const total = treated + inProgress + pending;
-    if (total === 0) return [];
-    return [
-      { name: 'Treated', value: treated, percentage: Math.round((treated / total) * 100) },
-      { name: 'In Progress', value: inProgress, percentage: Math.round((inProgress / total) * 100) },
-      { name: 'Pending', value: pending, percentage: Math.round((pending / total) * 100) },
-    ].filter((s) => s.value > 0);
-  })();
 
-  const runHistory = (() => {
-    if (!apiStats?.pipeline_runs_history?.length) return [];
-    return apiStats.pipeline_runs_history.map((run, idx) => {
-      const pixelMatch = run.notes?.match(/(\d+)\s*high-risk\s*pixels/i);
-      const highRiskPixels = pixelMatch ? parseInt(pixelMatch[1], 10) : 0;
-      return {
-        label: `#${idx + 1}`,
-        date: new Date(run.run_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-        highRiskPixels,
-        targets: run.targets_generated,
-        seeds: run.seed_count,
-      };
-    });
-  })();
 
   const refreshData = async () => {
     setLoading(true);
     try {
       const [freshHabitats] = await Promise.all([
         loadHabitats(),
-        fetchAdminStats().then(setApiStats).catch(() => {}),
+        fetchAdminStats().then(setApiStats).catch(() => { }),
       ]);
       setHabitats(freshHabitats);
     } finally {
@@ -144,11 +120,7 @@ export default function Dashboard() {
     return minutes === 0 ? 'Just now' : `${minutes} min${minutes > 1 ? 's' : ''} ago`;
   };
 
-  const PIE_COLORS: Record<string, string> = {
-    Treated: '#3FB950',
-    'In Progress': '#D29922',
-    Pending: '#F85149',
-  };
+
 
   return (
     <div className="flex flex-col h-screen">
@@ -193,54 +165,87 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Stats cards - Row 1: Targets */}
-          <div className="grid grid-cols-4 gap-4">
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">Total Targets</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-semibold text-[#E6EDF3]">{totalTargets}</div>
-                {apiStats && apiStats.total_prediction_points > 0 && (
-                  <div className="text-xs text-[#8B949E] mt-1">
-                    + {apiStats.total_prediction_points} prediction pts
+          {/* Target Status Breakdown */}
+          <Card className="bg-[#161B22] border-[#30363D]">
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-xs text-[#8B949E] uppercase tracking-wider">Overall Progress</div>
+                  <CardTitle className="text-[#E6EDF3]">{totalTargets} targets</CardTitle>
+                </div>
+                <div className="text-xs text-[#8B949E]">Live status mix</div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div>
+                <div className="text-xs text-[#8B949E] mb-3">Completed, pending, and active targets</div>
+
+                {totalTargets > 0 ? (
+                  <div className="flex h-8 rounded-lg overflow-hidden border border-[#30363D]">
+                    {treated > 0 && (
+                      <div
+                        className="bg-[#3FB950] transition-all"
+                        style={{ width: `${(treated / totalTargets) * 100}%` }}
+                      />
+                    )}
+                    {inProgress > 0 && (
+                      <div
+                        className="bg-[#D29922] transition-all"
+                        style={{ width: `${(inProgress / totalTargets) * 100}%` }}
+                      />
+                    )}
+                    {pending > 0 && (
+                      <div
+                        className="bg-[#F85149] transition-all"
+                        style={{ width: `${(pending / totalTargets) * 100}%` }}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex h-8 rounded-lg bg-[#0D1117] border border-[#30363D] items-center justify-center">
+                    <span className="text-xs text-[#8B949E]">No targets yet</span>
                   </div>
                 )}
-              </CardContent>
-            </Card>
 
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">Treated / Cleared</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-semibold text-[#3FB950]">{treated}</div>
-                {totalTargets > 0 && (
-                  <div className="text-xs text-[#8B949E] mt-1">
-                    {Math.round((treated / totalTargets) * 100)}% of total
+                <div className="text-xs text-[#8B949E] mt-2 text-right">100% total</div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-4">
+                <div className="p-3 rounded-lg bg-[#0D1117] border border-[#30363D]">
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className="w-3 h-3 rounded-full bg-[#3FB950]" />
+                    <span className="text-sm text-[#E6EDF3]">Completed</span>
                   </div>
-                )}
-              </CardContent>
-            </Card>
+                  <div className="text-2xl font-semibold text-[#E6EDF3]">{treated}</div>
+                  <div className="text-xs text-[#8B949E] mt-1">
+                    {totalTargets > 0 ? `${Math.round((treated / totalTargets) * 100)}% of status total` : '0% of status total'}
+                  </div>
+                </div>
 
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">In Progress</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-semibold text-[#D29922]">{inProgress}</div>
-              </CardContent>
-            </Card>
+                <div className="p-3 rounded-lg bg-[#0D1117] border border-[#30363D]">
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className="w-3 h-3 rounded-full bg-[#D29922]" />
+                    <span className="text-sm text-[#E6EDF3]">In Progress</span>
+                  </div>
+                  <div className="text-2xl font-semibold text-[#E6EDF3]">{inProgress}</div>
+                  <div className="text-xs text-[#8B949E] mt-1">
+                    {totalTargets > 0 ? `${Math.round((inProgress / totalTargets) * 100)}% of status total` : '0% of status total'}
+                  </div>
+                </div>
 
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">Pending</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-semibold text-[#F85149]">{pending}</div>
-              </CardContent>
-            </Card>
-          </div>
+                <div className="p-3 rounded-lg bg-[#0D1117] border border-[#30363D]">
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className="w-3 h-3 rounded-full bg-[#F85149]" />
+                    <span className="text-sm text-[#E6EDF3]">Pending</span>
+                  </div>
+                  <div className="text-2xl font-semibold text-[#E6EDF3]">{pending}</div>
+                  <div className="text-xs text-[#8B949E] mt-1">
+                    {totalTargets > 0 ? `${Math.round((pending / totalTargets) * 100)}% of status total` : '0% of status total'}
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
 
           {/* Stats cards - Row 2: Model & Data */}
           <div className="grid grid-cols-4 gap-4">
@@ -262,15 +267,15 @@ export default function Dashboard() {
 
             <Card className="bg-[#161B22] border-[#30363D]">
               <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider flex items-center gap-1">
-                  <BarChart3 className="w-3 h-3" /> Pipeline Runs
-                </CardTitle>
+                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">Precision</CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="text-3xl font-semibold text-[#E6EDF3]">{apiStats?.total_pipeline_runs ?? 0}</div>
-                {apiStats?.last_pipeline_run && (
+                <div className="text-3xl font-semibold text-[#E6EDF3]">
+                  {apiStats?.precision ? `${Math.round(apiStats.precision * 100)}%` : '--'}
+                </div>
+                {apiStats && (
                   <div className="text-xs text-[#8B949E] mt-1">
-                    Last: {new Date(apiStats.last_pipeline_run.run_at).toLocaleDateString()}
+                    Model evaluation metric
                   </div>
                 )}
               </CardContent>
@@ -278,14 +283,17 @@ export default function Dashboard() {
 
             <Card className="bg-[#161B22] border-[#30363D]">
               <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider flex items-center gap-1">
-                  <Crosshair className="w-3 h-3" /> Avg. Priority Score
-                </CardTitle>
+                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">Recall</CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="text-3xl font-semibold text-[#E6EDF3]">
-                  {apiStats ? `${Math.round(apiStats.avg_priority_score * 100)}%` : '--'}
+                  {apiStats?.recall ? `${Math.round(apiStats.recall * 100)}%` : '--'}
                 </div>
+                {apiStats && (
+                  <div className="text-xs text-[#8B949E] mt-1">
+                    Model evaluation metric
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -356,98 +364,6 @@ export default function Dashboard() {
               )}
             </CardContent>
           </Card>
-
-          {/* Charts */}
-          <div className="grid grid-cols-2 gap-4">
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader>
-                <CardTitle className="text-[#E6EDF3]">Target Status Breakdown</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {statusBreakdown.length > 0 ? (
-                  <ResponsiveContainer width="100%" height={300}>
-                    <PieChart>
-                      <Pie
-                        data={statusBreakdown}
-                        cx="50%"
-                        cy="50%"
-                        labelLine={false}
-                        label={({ name, percentage }) => `${name}: ${percentage}%`}
-                        outerRadius={100}
-                        fill="#8884d8"
-                        dataKey="value"
-                      >
-                        {statusBreakdown.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={PIE_COLORS[entry.name] ?? '#8B949E'} />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#161B22',
-                          border: '1px solid #30363D',
-                          borderRadius: '6px',
-                          color: '#E6EDF3',
-                        }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="flex items-center justify-center h-[300px] text-[#8B949E] text-sm">
-                    No target data yet. Run a pipeline analysis to generate targets.
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader>
-                <CardTitle className="text-[#E6EDF3]">High-Risk Detections Per Run</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {runHistory.length > 0 ? (
-                  <ResponsiveContainer width="100%" height={300}>
-                    <BarChart data={runHistory}>
-                      <defs>
-                        <linearGradient id="pixelGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#F85149" stopOpacity={0.9} />
-                          <stop offset="95%" stopColor="#F85149" stopOpacity={0.3} />
-                        </linearGradient>
-                        <linearGradient id="targetGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#58A6FF" stopOpacity={0.9} />
-                          <stop offset="95%" stopColor="#58A6FF" stopOpacity={0.3} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#30363D" />
-                      <XAxis dataKey="label" stroke="#8B949E" tick={{ fontSize: 11 }} />
-                      <YAxis stroke="#8B949E" tick={{ fontSize: 12 }} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#161B22',
-                          border: '1px solid #30363D',
-                          borderRadius: '6px',
-                          color: '#E6EDF3',
-                        }}
-                        labelFormatter={(label: string, payload: any[]) => {
-                          const item = payload?.[0]?.payload;
-                          return item?.date ? `Run ${label} — ${item.date}` : `Run ${label}`;
-                        }}
-                        formatter={(value: number, name: string) => [
-                          value,
-                          name === 'highRiskPixels' ? 'High-Risk Pixels' : 'Clustered Targets',
-                        ]}
-                      />
-                      <Bar dataKey="highRiskPixels" fill="url(#pixelGradient)" radius={[4, 4, 0, 0]} name="highRiskPixels" />
-                      <Bar dataKey="targets" fill="url(#targetGradient)" radius={[4, 4, 0, 0]} name="targets" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="flex items-center justify-center h-[300px] text-[#8B949E] text-sm">
-                    No pipeline runs yet. Run an analysis to see results here.
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </div>
 
           {/* Data table */}
           <Card className="bg-[#161B22] border-[#30363D]">
@@ -539,25 +455,23 @@ export default function Dashboard() {
                               {habitat.id.length > 12 ? `${habitat.id.slice(0, 8)}...` : habitat.id}
                             </TableCell>
                             <TableCell className="font-mono text-sm text-[#8B949E]">
-                              {habitat.coordinates.lat.toFixed(4)}, {habitat.coordinates.lng.toFixed(4)}
+                              {habitat.coordinates?.lat?.toFixed?.(4) ?? 'N/A'}, {habitat.coordinates?.lng?.toFixed?.(4) ?? 'N/A'}
                             </TableCell>
                             <TableCell>
-                              <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${
-                                habitat.probability >= 85
-                                  ? 'bg-[#F85149]/20 text-[#F85149]'
-                                  : 'bg-[#D29922]/20 text-[#D29922]'
-                              }`}>
+                              <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${habitat.probability >= 85
+                                ? 'bg-[#F85149]/20 text-[#F85149]'
+                                : 'bg-[#D29922]/20 text-[#D29922]'
+                                }`}>
                                 {habitat.probability}%
                               </span>
                             </TableCell>
                             <TableCell>
-                              <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${
-                                habitat.status === 'treated'
-                                  ? 'bg-[#3FB950]/20 text-[#3FB950]'
-                                  : habitat.status === 'in_progress'
+                              <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${habitat.status === 'treated'
+                                ? 'bg-[#3FB950]/20 text-[#3FB950]'
+                                : habitat.status === 'in_progress'
                                   ? 'bg-[#D29922]/20 text-[#D29922]'
                                   : 'bg-[#F85149]/20 text-[#F85149]'
-                              }`}>
+                                }`}>
                                 {habitat.status === 'in_progress' ? 'In Progress' : habitat.status.charAt(0).toUpperCase() + habitat.status.slice(1)}
                               </span>
                             </TableCell>
@@ -574,7 +488,7 @@ export default function Dashboard() {
                                     <div>
                                       <div className="text-xs text-[#8B949E] mb-1">Full Coordinates</div>
                                       <div className="font-mono text-sm text-[#E6EDF3]">
-                                        {habitat.coordinates.lat.toFixed(6)}, {habitat.coordinates.lng.toFixed(6)}
+                                        {habitat.coordinates?.lat?.toFixed?.(6) ?? 'N/A'}, {habitat.coordinates?.lng?.toFixed?.(6) ?? 'N/A'}
                                       </div>
                                     </div>
                                     <div>

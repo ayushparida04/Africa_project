@@ -36,7 +36,7 @@ export default function TrainingData() {
   const navigate = useNavigate();
   const auth = getAuth();
   const mapRef = useRef<L.Map | null>(null);
-  
+
   const [stagedPoints, setStagedPoints] = useState<StagedPoint[]>([]);
   const [existingPoints, setExistingPoints] = useState<GroundTruthPoint[]>(getAllGroundTruthPoints());
   const [filterLabel, setFilterLabel] = useState('all');
@@ -48,19 +48,19 @@ export default function TrainingData() {
     loadGroundTruthPoints().then(setExistingPoints);
     fetchAdminStats()
       .then((s) => setServerModelMode(s.model_mode))
-      .catch(() => {});
+      .catch(() => { });
   }, []);
-  
+
   // Form state
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
   const [label, setLabel] = useState<'present' | 'absent'>('present');
   const [dateObserved, setDateObserved] = useState(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState('');
-  
+
   const pointCount = getGroundTruthCount();
   const modelMode = serverModelMode ?? (pointCount > 50 ? 'random_forest' : 'threshold');
-  
+
   // Initialize map
   useEffect(() => {
     if (!mapRef.current) {
@@ -69,16 +69,16 @@ export default function TrainingData() {
         zoom: 11,
         zoomControl: true,
       });
-      
+
       L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
         attribution: '&copy; OpenStreetMap &copy; CARTO',
         subdomains: 'abcd',
         maxZoom: 20,
       }).addTo(map);
-      
+
       mapRef.current = map;
     }
-    
+
     return () => {
       if (mapRef.current) {
         mapRef.current.remove();
@@ -86,18 +86,18 @@ export default function TrainingData() {
       }
     };
   }, []);
-  
+
   // Update map markers
   useEffect(() => {
     if (!mapRef.current) return;
-    
+
     const map = mapRef.current;
     map.eachLayer((layer) => {
       if (layer instanceof L.CircleMarker) {
         layer.remove();
       }
     });
-    
+
     // Add existing points
     existingPoints.forEach((point) => {
       const color = point.label === 'present' ? '#3FB950' : '#F85149';
@@ -112,7 +112,7 @@ export default function TrainingData() {
         .bindTooltip(`${point.id}: ${point.label}`)
         .addTo(map);
     });
-    
+
     // Add staged points
     stagedPoints.forEach((point, index) => {
       const color = point.label === 'present' ? '#3FB950' : '#F85149';
@@ -129,16 +129,16 @@ export default function TrainingData() {
         .addTo(map);
     });
   }, [existingPoints, stagedPoints]);
-  
+
   const handleAddPoint = () => {
     const latNum = parseFloat(lat);
     const lngNum = parseFloat(lng);
-    
+
     if (isNaN(latNum) || isNaN(lngNum)) {
       alert('Please enter valid coordinates');
       return;
     }
-    
+
     setStagedPoints([
       ...stagedPoints,
       {
@@ -149,48 +149,48 @@ export default function TrainingData() {
         notes,
       },
     ]);
-    
+
     // Reset form
     setLat('');
     setLng('');
     setNotes('');
   };
-  
+
   const handleRemoveStaged = (index: number) => {
     setStagedPoints(stagedPoints.filter((_, i) => i !== index));
   };
-  
+
   const handleClearAll = () => {
     setStagedPoints([]);
   };
-  
+
   const handleSubmit = async () => {
     if (stagedPoints.length === 0) return;
-    
+
     await addGroundTruthPoints(
       stagedPoints.map((p) => ({
         ...p,
         submitted_by: auth?.name || 'Unknown',
       }))
     );
-    
+
     const refreshed = await loadGroundTruthPoints();
     setExistingPoints(refreshed);
     setStagedPoints([]);
   };
-  
+
   const handleDelete = (id: string) => {
     setDeleteId(id);
   };
-  
-  const confirmDelete = () => {
+
+  const confirmDelete = async () => {
     if (deleteId) {
-      deleteGroundTruthPoint(deleteId);
+      await deleteGroundTruthPoint(deleteId);
       setExistingPoints(getAllGroundTruthPoints());
       setDeleteId(null);
     }
   };
-  
+
   const normalizeDate = (raw: string): string => {
     if (!raw) return new Date().toISOString().split('T')[0];
 
@@ -291,12 +291,12 @@ export default function TrainingData() {
       alert('Could not parse file. Supported formats: .csv, .xlsx');
     }
   };
-  
+
   const handleExport = (format: 'csv' | 'geojson') => {
     const filtered = filterLabel === 'all'
       ? existingPoints
       : existingPoints.filter((p) => p.label === filterLabel);
-    
+
     if (format === 'csv') {
       const csv = [
         'ID,Latitude,Longitude,Label,Date Observed,Submitted By,Notes',
@@ -304,7 +304,7 @@ export default function TrainingData() {
           `${p.id},${p.lat},${p.lng},${p.label},${p.date_observed},${p.submitted_by},"${p.notes}"`
         ),
       ].join('\n');
-      
+
       const blob = new Blob([csv], { type: 'text/csv' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -329,7 +329,7 @@ export default function TrainingData() {
           },
         })),
       };
-      
+
       const blob = new Blob([JSON.stringify(geojson, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -338,22 +338,22 @@ export default function TrainingData() {
       a.click();
     }
   };
-  
+
   const handleRetrain = async () => {
     setIsRetraining(true);
     // Simulate retraining
     await new Promise((resolve) => setTimeout(resolve, 2000));
     setIsRetraining(false);
   };
-  
+
   const filteredExisting = filterLabel === 'all'
     ? existingPoints
     : existingPoints.filter((p) => p.label === filterLabel);
-  
+
   return (
     <div className="flex flex-col h-screen">
       <Navbar />
-      
+
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
         <div className="w-64 bg-[#161B22] border-r border-[#30363D] p-4">
@@ -375,22 +375,21 @@ export default function TrainingData() {
             </Button>
           </nav>
         </div>
-        
+
         {/* Main content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           <h1 className="text-2xl font-semibold text-[#E6EDF3]">Ground Truth Training Data</h1>
-          
+
           {/* Model mode indicator */}
           <Card className="bg-[#161B22] border-[#30363D]">
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-sm text-[#8B949E] mb-1">Current Model Mode</div>
-                  <div className={`text-lg font-semibold ${
-                    modelMode === 'random_forest'
+                  <div className={`text-lg font-semibold ${modelMode === 'random_forest'
                       ? 'text-[#3FB950]'
                       : 'text-[#D29922]'
-                  }`}>
+                    }`}>
                     {modelMode === 'random_forest'
                       ? `High Data Mode — Random Forest Active ✓`
                       : `Low Data Mode — Threshold Model Active ⚠`}
@@ -419,7 +418,7 @@ export default function TrainingData() {
               </div>
             </CardContent>
           </Card>
-          
+
           <div className="grid grid-cols-2 gap-6">
             {/* Input form */}
             <Card className="bg-[#161B22] border-[#30363D]">
@@ -440,7 +439,7 @@ export default function TrainingData() {
                     Lat/Lng order is auto-detected. Supports <span className="text-[#E6EDF3]">.csv</span> and <span className="text-[#E6EDF3]">.xlsx</span> files.
                   </div>
                 </div>
-                
+
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label htmlFor="lat" className="text-[#E6EDF3]">Latitude</Label>
@@ -467,7 +466,7 @@ export default function TrainingData() {
                     />
                   </div>
                 </div>
-                
+
                 <div>
                   <Label htmlFor="label" className="text-[#E6EDF3]">Label</Label>
                   <Select value={label} onValueChange={(v) => setLabel(v as 'present' | 'absent')}>
@@ -480,7 +479,7 @@ export default function TrainingData() {
                     </SelectContent>
                   </Select>
                 </div>
-                
+
                 <div>
                   <Label htmlFor="date" className="text-[#E6EDF3]">Date Observed</Label>
                   <Input
@@ -491,7 +490,7 @@ export default function TrainingData() {
                     className="mt-2 bg-[#0D1117] border-[#30363D] text-[#E6EDF3]"
                   />
                 </div>
-                
+
                 <div>
                   <Label htmlFor="notes-input" className="text-[#E6EDF3]">Notes (Optional)</Label>
                   <Textarea
@@ -502,7 +501,7 @@ export default function TrainingData() {
                     className="mt-2 bg-[#0D1117] border-[#30363D] text-[#E6EDF3]"
                   />
                 </div>
-                
+
                 <div className="flex gap-2">
                   <Button
                     onClick={handleAddPoint}
@@ -511,7 +510,7 @@ export default function TrainingData() {
                     <Plus className="w-4 h-4 mr-2" />
                     Add Point
                   </Button>
-                  
+
                   <Button
                     variant="outline"
                     className="border-[#30363D] text-[#E6EDF3] hover:bg-[#30363D]"
@@ -530,7 +529,7 @@ export default function TrainingData() {
                 </div>
               </CardContent>
             </Card>
-            
+
             {/* Map preview */}
             <Card className="bg-[#161B22] border-[#30363D]">
               <CardHeader>
@@ -555,7 +554,7 @@ export default function TrainingData() {
               </CardContent>
             </Card>
           </div>
-          
+
           {/* Staging table */}
           {stagedPoints.length > 0 && (
             <Card className="bg-[#161B22] border-[#30363D]">
@@ -597,14 +596,13 @@ export default function TrainingData() {
                     <TableBody>
                       {stagedPoints.map((point, index) => (
                         <TableRow key={index} className="border-[#30363D]">
-                          <TableCell className="font-mono text-[#E6EDF3]">{point.lat.toFixed(6)}</TableCell>
-                          <TableCell className="font-mono text-[#E6EDF3]">{point.lng.toFixed(6)}</TableCell>
+                          <TableCell className="font-mono text-[#E6EDF3]">{point.lat?.toFixed?.(6) ?? 'N/A'}</TableCell>
+                          <TableCell className="font-mono text-[#E6EDF3]">{point.lng?.toFixed?.(6) ?? 'N/A'}</TableCell>
                           <TableCell>
-                            <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${
-                              point.label === 'present'
+                            <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${point.label === 'present'
                                 ? 'bg-[#3FB950]/20 text-[#3FB950]'
                                 : 'bg-[#F85149]/20 text-[#F85149]'
-                            }`}>
+                              }`}>
                               {point.label}
                             </span>
                           </TableCell>
@@ -628,7 +626,7 @@ export default function TrainingData() {
               </CardContent>
             </Card>
           )}
-          
+
           {/* Existing records */}
           <Card className="bg-[#161B22] border-[#30363D]">
             <CardHeader>
@@ -645,7 +643,7 @@ export default function TrainingData() {
                       <SelectItem value="absent">Habitat Absent</SelectItem>
                     </SelectContent>
                   </Select>
-                  
+
                   <Button
                     variant="outline"
                     size="sm"
@@ -685,14 +683,13 @@ export default function TrainingData() {
                     {filteredExisting.map((point) => (
                       <TableRow key={point.id} className="border-[#30363D]">
                         <TableCell className="font-mono text-[#E6EDF3]">{point.id}</TableCell>
-                        <TableCell className="font-mono text-[#E6EDF3]">{point.lat.toFixed(6)}</TableCell>
-                        <TableCell className="font-mono text-[#E6EDF3]">{point.lng.toFixed(6)}</TableCell>
+                        <TableCell className="font-mono text-[#E6EDF3]">{point.lat?.toFixed?.(6) ?? 'N/A'}</TableCell>
+                        <TableCell className="font-mono text-[#E6EDF3]">{point.lng?.toFixed?.(6) ?? 'N/A'}</TableCell>
                         <TableCell>
-                          <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${
-                            point.label === 'present'
+                          <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${point.label === 'present'
                               ? 'bg-[#3FB950]/20 text-[#3FB950]'
                               : 'bg-[#F85149]/20 text-[#F85149]'
-                          }`}>
+                            }`}>
                             {point.label}
                           </span>
                         </TableCell>
@@ -717,7 +714,7 @@ export default function TrainingData() {
           </Card>
         </div>
       </div>
-      
+
       {/* Delete confirmation dialog */}
       <AlertDialog open={!!deleteId} onOpenChange={() => setDeleteId(null)}>
         <AlertDialogContent className="bg-[#161B22] border-[#30363D]">

@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { Play, Clock, CheckCircle, XCircle, Loader2 } from 'lucide-react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { Play, Clock, CheckCircle, XCircle, Loader2, X, ExternalLink } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import Navbar from '../components/Navbar';
@@ -12,8 +12,11 @@ import { mockPipelineRuns, PipelineRun } from '../../lib/mockData';
 import {
   triggerPipeline,
   triggerGEEPipeline,
+  triggerSAMPipeline,
+  fetchPipelineRunHistory,
   type GEEPipelineResult,
   type GEETargetFeature,
+  type PipelineRunHistoryItem,
 } from '../../lib/api';
 import '../../styles/leaflet.css';
 
@@ -26,6 +29,54 @@ export default function Pipeline() {
 
   const [selectedRegion, setSelectedRegion] = useState<SelectedRegion | null>(null);
   const [lastResult, setLastResult] = useState<GEEPipelineResult | null>(null);
+  const [runHistory, setRunHistory] = useState<PipelineRunHistoryItem[]>([]);
+
+  const [streetViewPoint, setStreetViewPoint] = useState<{ lat: number; lng: number; index: number } | null>(null);
+  const [svState, setSvState] = useState<'idle' | 'loading' | 'ready' | 'no_coverage'>('idle');
+  const [svImageUrl, setSvImageUrl] = useState<string | null>(null);
+  const [svPanoLoc, setSvPanoLoc] = useState<{ lat: number; lng: number } | null>(null);
+
+  const MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+
+  const googleMapsUrl = useMemo(() => {
+    if (!streetViewPoint) return null;
+    const { lat, lng } = streetViewPoint;
+    return `https://www.google.com/maps/@${lat},${lng},3a,75y,90t/data=!3m4!1e1!3m2!1s!2e0`;
+  }, [streetViewPoint]);
+
+  function calcHeading(fromLat: number, fromLng: number, toLat: number, toLng: number): number {
+    const dLng = toLng - fromLng;
+    const dLat = toLat - fromLat;
+    return ((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360;
+  }
+
+  async function loadStreetView(lat: number, lng: number) {
+    if (!MAPS_KEY) return;
+    setSvState('loading');
+    setSvImageUrl(null);
+    setSvPanoLoc(null);
+    try {
+      // Step 1: find nearest panorama within 1 km (metadata call is free)
+      const metaRes = await fetch(
+        `https://maps.googleapis.com/maps/api/streetview/metadata?location=${lat},${lng}&radius=1000&source=outdoor&key=${MAPS_KEY}`
+      );
+      const meta = await metaRes.json();
+      if (meta.status !== 'OK') {
+        setSvState('no_coverage');
+        return;
+      }
+      const panoLat: number = meta.location.lat;
+      const panoLng: number = meta.location.lng;
+      setSvPanoLoc({ lat: panoLat, lng: panoLng });
+      // Step 2: aim camera from panorama toward the original coordinate
+      const heading = calcHeading(panoLat, panoLng, lat, lng);
+      const url = `https://maps.googleapis.com/maps/api/streetview?size=640x400&pano=${meta.pano_id}&heading=${(heading ?? 0).toFixed(1)}&fov=90&pitch=0&key=${MAPS_KEY}`;
+      setSvImageUrl(url);
+      setSvState('ready');
+    } catch {
+      setSvState('no_coverage');
+    }
+  }
 
   const mapRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
@@ -33,6 +84,16 @@ export default function Pipeline() {
   const mapContainerRef = useRef<HTMLDivElement>(null);
 
   const lastRun = runs[0];
+
+  const refreshRunHistory = useCallback(() => {
+    fetchPipelineRunHistory()
+      .then((items) => setRunHistory([...items].reverse()))
+      .catch(() => { });
+  }, []);
+
+  useEffect(() => {
+    refreshRunHistory();
+  }, [refreshRunHistory]);
 
   useEffect(() => {
     const updateCountdown = () => {
@@ -142,17 +203,23 @@ export default function Pipeline() {
         fillOpacity: 0.95,
       });
 
-      marker.bindTooltip(
-        `<div class="font-mono text-xs">
-          <div class="font-semibold">${pct}% risk</div>
-          <div>${
-            f.properties.cluster_id !== null
-              ? `Cluster ${f.properties.cluster_id}`
-              : 'High-risk prediction'
-          }</div>
+      marker.bindPopup(
+        `<div style="font-family:monospace;font-size:12px;line-height:1.6">
+          <div style="font-weight:700;margin-bottom:4px">${pct}% similarity score</div>
+          <div>Lat: ${(lat ?? 0).toFixed(6)}</div>
+          <div>Lng: ${(lng ?? 0).toFixed(6)}</div>
+          <div style="margin-top:4px;color:#888">${f.properties.cluster_id !== null
+          ? `Cluster ${f.properties.cluster_id}`
+          : 'High-risk detection'
+        }</div>
         </div>`,
-        { direction: 'top', offset: [0, -8] },
+        { maxWidth: 200 },
       );
+
+      marker.on('click', () => {
+        mapRef.current?.flyTo([lat, lng], 16, { animate: true, duration: 0.8 });
+        marker.openPopup();
+      });
 
       markersLayerRef.current!.addLayer(marker);
     });
@@ -201,12 +268,23 @@ export default function Pipeline() {
       let runId = '';
 
       if (selectedRegion) {
-        const result = await triggerGEEPipeline({
+        const regionPayload = {
           country: selectedRegion.country,
           state: selectedRegion.state,
           district: selectedRegion.district,
           bbox: selectedRegion.bbox,
-        });
+        };
+
+        let result: GEEPipelineResult;
+        try {
+          result = await triggerGEEPipeline(regionPayload);
+        } catch (geeErr) {
+          // GEE Random Forest failed — fall back to the SAM deterministic model.
+          // This covers both seed shortfalls (<50 seeds) and GEE computation errors.
+          // If SAM also fails, its error is surfaced to the user.
+          result = await triggerSAMPipeline(regionPayload);
+        }
+
         seedCount = result.seed_count;
         targetsGenerated = result.targets_generated;
         runId = result.run_id;
@@ -253,6 +331,7 @@ export default function Pipeline() {
     setCurrentStep(null);
     setIsRunning(false);
     setRuns([{ ...newRun }, ...runs]);
+    refreshRunHistory();
   };
 
   const getStepIcon = (status: PipelineRun['steps']['ingest']) => {
@@ -339,11 +418,23 @@ export default function Pipeline() {
           <CardHeader>
             <div className="flex items-center justify-between">
               <CardTitle className="text-[#E6EDF3]">Analysis Map</CardTitle>
-              {lastResult && (
-                <span className="text-sm text-[#3FB950]">
-                  {lastResult.high_risk_pixels} high-risk points detected
-                </span>
-              )}
+              <div className="flex items-center gap-3">
+                {lastResult?.model_used === 'sam_deterministic' && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#A371F7]/20 px-2.5 py-1 text-xs font-medium text-[#A371F7]">
+                    SAM Deterministic Model
+                  </span>
+                )}
+                {lastResult?.model_used === 'gee_random_forest' && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#58A6FF]/20 px-2.5 py-1 text-xs font-medium text-[#58A6FF]">
+                    GEE Random Forest
+                  </span>
+                )}
+                {lastResult && (
+                  <span className="text-sm text-[#3FB950]">
+                    {lastResult.high_risk_pixels} high-risk points detected
+                  </span>
+                )}
+              </div>
             </div>
           </CardHeader>
           <CardContent>
@@ -393,13 +484,12 @@ export default function Pipeline() {
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Status</div>
                 <div>
-                  <span className={`inline-block px-3 py-1 rounded text-sm font-semibold ${
-                    lastRun.status === 'completed'
+                  <span className={`inline-block px-3 py-1 rounded text-sm font-semibold ${lastRun.status === 'completed'
                       ? 'bg-[#3FB950]/20 text-[#3FB950]'
                       : lastRun.status === 'running'
-                      ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
-                      : 'bg-[#F85149]/20 text-[#F85149]'
-                  }`}>
+                        ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
+                        : 'bg-[#F85149]/20 text-[#F85149]'
+                    }`}>
                     {lastRun.status.toUpperCase()}
                   </span>
                 </div>
@@ -518,6 +608,149 @@ export default function Pipeline() {
           </CardContent>
         </Card>
 
+        {/* Detected coordinates output (shown after any analysis run) */}
+        {lastResult && lastResult.high_risk_geojson.features.length > 0 && (
+          <Card className="bg-[#161B22] border-[#30363D]">
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-[#E6EDF3]">
+                  Detected High-Risk Coordinates
+                </CardTitle>
+                <span className="text-sm text-[#8B949E]">
+                  {lastResult.high_risk_geojson.features.length} points
+                  {lastResult.model_used === 'sam_deterministic' && (
+                    <span className="ml-2 text-[#A371F7]">· SAM model (low data region)</span>
+                  )}
+                  {MAPS_KEY && (
+                    <span className="ml-2 text-[#8B949E]">· Click a row to preview</span>
+                  )}
+                </span>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-auto max-h-72 rounded-lg border border-[#30363D]">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-[#30363D]">
+                      <TableHead className="text-[#8B949E] w-12">#</TableHead>
+                      <TableHead className="text-[#8B949E]">Latitude</TableHead>
+                      <TableHead className="text-[#8B949E]">Longitude</TableHead>
+                      <TableHead className="text-[#8B949E]">Score</TableHead>
+                      {MAPS_KEY && <TableHead className="text-[#8B949E]">Street View</TableHead>}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {lastResult.high_risk_geojson.features.map((f, i) => {
+                      const [lng, lat] = f.geometry.coordinates;
+                      const pct = Math.round(f.properties.priority_score * 100);
+                      const isSelected = streetViewPoint?.index === i;
+                      return (
+                        <TableRow
+                          key={f.properties.id}
+                          className={`border-[#30363D] ${MAPS_KEY ? 'cursor-pointer hover:bg-[#1C2128]' : ''} ${isSelected ? 'bg-[#1C2128]' : ''}`}
+                          onClick={() => {
+                            if (!MAPS_KEY) return;
+                            if (isSelected) {
+                              setStreetViewPoint(null);
+                              setSvState('idle');
+                            } else {
+                              setStreetViewPoint({ lat, lng, index: i });
+                              loadStreetView(lat, lng);
+                            }
+                          }}
+                        >
+                          <TableCell className="text-[#8B949E] font-mono text-xs">{i + 1}</TableCell>
+                          <TableCell className="font-mono text-sm text-[#E6EDF3]">
+                            {(lat ?? 0).toFixed(6)}
+                          </TableCell>
+                          <TableCell className="font-mono text-sm text-[#E6EDF3]">
+                            {(lng ?? 0).toFixed(6)}
+                          </TableCell>
+                          <TableCell>
+                            <span className={`text-sm font-semibold ${pct >= 75 ? 'text-[#F85149]' : 'text-[#D29922]'}`}>
+                              {pct}%
+                            </span>
+                          </TableCell>
+                          {MAPS_KEY && (
+                            <TableCell>
+                              <span className="text-xs text-[#58A6FF]">
+                                {isSelected ? 'Hide' : 'View'}
+                              </span>
+                            </TableCell>
+                          )}
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {/* Street View preview panel */}
+              {streetViewPoint && MAPS_KEY && (
+                <div className="mt-4 rounded-lg border border-[#30363D] bg-[#0D1117] overflow-hidden">
+                  <div className="flex items-center justify-between px-4 py-2 border-b border-[#30363D]">
+                    <div>
+                      <span className="text-sm font-medium text-[#E6EDF3]">
+                        Site #{streetViewPoint.index + 1} — {(streetViewPoint.lat ?? 0).toFixed(6)}, {(streetViewPoint.lng ?? 0).toFixed(6)}
+                      </span>
+                      {svPanoLoc && (
+                        <span className="ml-3 text-xs text-[#8B949E]">
+                          (nearest photo: {(svPanoLoc.lat ?? 0).toFixed(5)}, {(svPanoLoc.lng ?? 0).toFixed(5)}, facing the site)
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <a
+                        href={googleMapsUrl ?? '#'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-1 text-xs text-[#58A6FF] hover:underline"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        Open in Google Maps <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <button
+                        onClick={() => { setStreetViewPoint(null); setSvState('idle'); }}
+                        className="text-[#8B949E] hover:text-[#E6EDF3]"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="relative w-full flex items-center justify-center bg-[#0D1117]" style={{ height: '320px' }}>
+                    {svState === 'loading' && (
+                      <div className="flex flex-col items-center gap-2 text-[#8B949E]">
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                        <span className="text-sm">Finding nearest Street View...</span>
+                      </div>
+                    )}
+                    {svState === 'no_coverage' && (
+                      <div className="flex flex-col items-center gap-3 text-[#8B949E]">
+                        <span className="text-sm">No Street View within 1 km of this site.</span>
+                        <a
+                          href={googleMapsUrl ?? '#'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-1 text-xs text-[#58A6FF] hover:underline"
+                        >
+                          View satellite imagery instead <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
+                    {svState === 'ready' && svImageUrl && (
+                      <img
+                        src={svImageUrl}
+                        alt={`Street View facing site ${streetViewPoint.index + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         {/* Next scheduled run */}
         <Card className="bg-[#161B22] border-[#30363D]">
           <CardHeader>
@@ -549,33 +782,55 @@ export default function Pipeline() {
                   <TableRow className="border-[#30363D]">
                     <TableHead className="text-[#8B949E]">Run ID</TableHead>
                     <TableHead className="text-[#8B949E]">Timestamp</TableHead>
-                    <TableHead className="text-[#8B949E]">Status</TableHead>
+                    <TableHead className="text-[#8B949E]">Model</TableHead>
                     <TableHead className="text-[#8B949E]">Seeds</TableHead>
-                    <TableHead className="text-[#8B949E]">Duration</TableHead>
+                    <TableHead className="text-[#8B949E]">Targets</TableHead>
+                    <TableHead className="text-[#8B949E]">Status</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {runs.map((run) => (
+                  {runHistory.length > 0 ? runHistory.map((run) => (
                     <TableRow key={run.run_id} className="border-[#30363D]">
-                      <TableCell className="font-mono text-[#E6EDF3]">{run.run_id}</TableCell>
-                      <TableCell className="text-[#8B949E]">
-                        {new Date(run.timestamp).toLocaleString()}
+                      <TableCell className="font-mono text-xs text-[#E6EDF3]">
+                        {run.run_id.slice(0, 8)}
+                      </TableCell>
+                      <TableCell className="text-[#8B949E] text-sm">
+                        {new Date(run.run_at).toLocaleString()}
                       </TableCell>
                       <TableCell>
-                        <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${
-                          run.status === 'completed'
+                        <span className={`inline-block px-2 py-1 rounded text-xs font-medium ${run.model_used === 'sam_deterministic'
+                            ? 'bg-[#A371F7]/20 text-[#A371F7]'
+                            : run.model_used === 'gee_random_forest'
+                              ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
+                              : 'bg-[#8B949E]/20 text-[#8B949E]'
+                          }`}>
+                          {run.model_used === 'sam_deterministic'
+                            ? 'SAM'
+                            : run.model_used === 'gee_random_forest'
+                              ? 'GEE RF'
+                              : run.model_used ?? '—'}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-[#E6EDF3]">{run.seed_count}</TableCell>
+                      <TableCell className="text-[#E6EDF3]">{run.targets_generated}</TableCell>
+                      <TableCell>
+                        <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${run.status === 'success' || run.status === 'completed'
                             ? 'bg-[#3FB950]/20 text-[#3FB950]'
                             : run.status === 'running'
-                            ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
-                            : 'bg-[#F85149]/20 text-[#F85149]'
-                        }`}>
+                              ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
+                              : 'bg-[#F85149]/20 text-[#F85149]'
+                          }`}>
                           {run.status.toUpperCase()}
                         </span>
                       </TableCell>
-                      <TableCell className="text-[#E6EDF3]">{run.tiles.toLocaleString()}</TableCell>
-                      <TableCell className="text-[#E6EDF3]">{formatDuration(run.duration_seconds)}</TableCell>
                     </TableRow>
-                  ))}
+                  )) : (
+                    <TableRow className="border-[#30363D]">
+                      <TableCell colSpan={6} className="text-center text-[#8B949E] py-6">
+                        No runs yet. Select a region and click Run Analysis.
+                      </TableCell>
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
             </div>
