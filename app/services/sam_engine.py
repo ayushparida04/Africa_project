@@ -227,12 +227,12 @@ def run_sam_detection(
     # We exclude these outright — the ground team can't treat the open lake.
     # "Transition" band also excludes areas that gained permanent water recently.
     gsw = ee.Image("JRC/GSW1_4/GlobalSurfaceWater")
-    perm_water_mask = gsw.select("occurrence").unmask(0).lt(70)  # True = NOT permanent water
+    perm_water_mask = gsw.select("occurrence").unmask(0).lt(60)  # True = NOT permanent/semi-permanent water
 
-    # Require some moisture on land: MNDWI > -0.15 keeps waterlogged soil,
+    # Require some moisture on land: MNDWI > -0.3 catches seasonal dry breeding sites,
     # drainage ditches, flooded low-lying land, and small stagnant pools.
     mndwi        = indexed_image.select("mndwi")
-    moist_mask   = mndwi.gt(-0.15)
+    moist_mask   = mndwi.gt(-0.2)
 
     sam_mask      = similarity_raster.gte(thresh)
     combined_mask = sam_mask.And(perm_water_mask).And(moist_mask)
