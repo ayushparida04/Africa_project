@@ -548,7 +548,7 @@ export default function Pipeline() {
                   {getStepIcon(lastRun.steps.predict)}
                   <div>
                     <div className="font-semibold text-[#E6EDF3]">Predict</div>
-                    <div className="text-sm text-[#8B949E]">Run GEE Random Forest model</div>
+                    <div className="text-sm text-[#8B949E]">Run appropriate habitat detection model</div>
                   </div>
                 </div>
                 <div className="text-sm text-[#8B949E]">

@@ -58,8 +58,8 @@ export default function TrainingData() {
   const [dateObserved, setDateObserved] = useState(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState('');
 
-  const pointCount = getGroundTruthCount();
-  const modelMode = serverModelMode ?? (pointCount > 50 ? 'random_forest' : 'threshold');
+  const pointCount = existingPoints.length;
+  const modelMode = pointCount >= 50 ? 'random_forest' : 'threshold';
 
   // Initialize map
   useEffect(() => {
@@ -164,8 +164,21 @@ export default function TrainingData() {
     setStagedPoints([]);
   };
 
+  const DUPLICATE_THRESHOLD = 0.0001; // ~11 metres
+
+  const isDuplicate = (lat: number, lng: number): boolean =>
+    existingPoints.some(
+      (p) => Math.abs(p.lat - lat) < DUPLICATE_THRESHOLD && Math.abs(p.lng - lng) < DUPLICATE_THRESHOLD
+    );
+
   const handleSubmit = async () => {
     if (stagedPoints.length === 0) return;
+
+    const duplicates = stagedPoints.filter((p) => isDuplicate(p.lat, p.lng));
+    if (duplicates.length > 0) {
+      alert('Point is already in database');
+      return;
+    }
 
     await addGroundTruthPoints(
       stagedPoints.map((p) => ({
@@ -392,7 +405,7 @@ export default function TrainingData() {
                     }`}>
                     {modelMode === 'random_forest'
                       ? `High Data Mode — Random Forest Active ✓`
-                      : `Low Data Mode — Threshold Model Active ⚠`}
+                      : `Low Data Mode — Deterministic Model Active ⚠`}
                   </div>
                   <div className="text-sm text-[#8B949E] mt-1">
                     {pointCount} training points

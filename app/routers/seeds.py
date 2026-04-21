@@ -30,6 +30,15 @@ def create_seeds(payload: SeedFeatureCollection, db: Session = Depends(get_db)):
             skipped += 1
             continue
 
+        # Block duplicates: skip if a seed within ~11m already exists
+        already_exists = db.query(Seed).filter(
+            Seed.latitude.between(latitude - 0.0001, latitude + 0.0001),
+            Seed.longitude.between(longitude - 0.0001, longitude + 0.0001),
+        ).first()
+        if already_exists:
+            skipped += 1
+            continue
+
         seed = Seed(
             site_id=props.site_id,
             longitude=longitude,
