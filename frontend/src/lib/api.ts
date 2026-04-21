@@ -46,9 +46,22 @@ function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
     treated: 'treated',
     cleared: 'treated',
   };
+
+  // Validate coordinates - use geometry if properties are missing
+  let lat = p.latitude;
+  let lng = p.longitude;
+  if (typeof lat !== 'number' || typeof lng !== 'number') {
+    if (f.geometry?.coordinates) {
+      [lng, lat] = f.geometry.coordinates;
+    } else {
+      lat = 0;
+      lng = 0;
+    }
+  }
+
   return {
     id: p.id,
-    coordinates: { lat: p.latitude, lng: p.longitude },
+    coordinates: { lat, lng },
     probability: score,
     risk_level: score >= 75 ? 'high' : 'medium',
     status: statusMap[p.status] ?? 'pending',

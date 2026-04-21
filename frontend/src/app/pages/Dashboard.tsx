@@ -455,7 +455,7 @@ export default function Dashboard() {
                               {habitat.id.length > 12 ? `${habitat.id.slice(0, 8)}...` : habitat.id}
                             </TableCell>
                             <TableCell className="font-mono text-sm text-[#8B949E]">
-                              {habitat.coordinates.lat.toFixed(4)}, {habitat.coordinates.lng.toFixed(4)}
+                              {habitat.coordinates?.lat?.toFixed?.(4) ?? 'N/A'}, {habitat.coordinates?.lng?.toFixed?.(4) ?? 'N/A'}
                             </TableCell>
                             <TableCell>
                               <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${habitat.probability >= 85
@@ -488,7 +488,7 @@ export default function Dashboard() {
                                     <div>
                                       <div className="text-xs text-[#8B949E] mb-1">Full Coordinates</div>
                                       <div className="font-mono text-sm text-[#E6EDF3]">
-                                        {habitat.coordinates.lat.toFixed(6)}, {habitat.coordinates.lng.toFixed(6)}
+                                        {habitat.coordinates?.lat?.toFixed?.(6) ?? 'N/A'}, {habitat.coordinates?.lng?.toFixed?.(6) ?? 'N/A'}
                                       </div>
                                     </div>
                                     <div>

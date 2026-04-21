@@ -70,7 +70,7 @@ export default function Pipeline() {
       setSvPanoLoc({ lat: panoLat, lng: panoLng });
       // Step 2: aim camera from panorama toward the original coordinate
       const heading = calcHeading(panoLat, panoLng, lat, lng);
-      const url = `https://maps.googleapis.com/maps/api/streetview?size=640x400&pano=${meta.pano_id}&heading=${heading.toFixed(1)}&fov=90&pitch=0&key=${MAPS_KEY}`;
+      const url = `https://maps.googleapis.com/maps/api/streetview?size=640x400&pano=${meta.pano_id}&heading=${(heading ?? 0).toFixed(1)}&fov=90&pitch=0&key=${MAPS_KEY}`;
       setSvImageUrl(url);
       setSvState('ready');
     } catch {
@@ -88,7 +88,7 @@ export default function Pipeline() {
   const refreshRunHistory = useCallback(() => {
     fetchPipelineRunHistory()
       .then((items) => setRunHistory([...items].reverse()))
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   useEffect(() => {
@@ -206,13 +206,12 @@ export default function Pipeline() {
       marker.bindPopup(
         `<div style="font-family:monospace;font-size:12px;line-height:1.6">
           <div style="font-weight:700;margin-bottom:4px">${pct}% similarity score</div>
-          <div>Lat: ${lat.toFixed(6)}</div>
-          <div>Lng: ${lng.toFixed(6)}</div>
-          <div style="margin-top:4px;color:#888">${
-            f.properties.cluster_id !== null
-              ? `Cluster ${f.properties.cluster_id}`
-              : 'High-risk detection'
-          }</div>
+          <div>Lat: ${(lat ?? 0).toFixed(6)}</div>
+          <div>Lng: ${(lng ?? 0).toFixed(6)}</div>
+          <div style="margin-top:4px;color:#888">${f.properties.cluster_id !== null
+          ? `Cluster ${f.properties.cluster_id}`
+          : 'High-risk detection'
+        }</div>
         </div>`,
         { maxWidth: 200 },
       );
@@ -485,13 +484,12 @@ export default function Pipeline() {
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Status</div>
                 <div>
-                  <span className={`inline-block px-3 py-1 rounded text-sm font-semibold ${
-                    lastRun.status === 'completed'
+                  <span className={`inline-block px-3 py-1 rounded text-sm font-semibold ${lastRun.status === 'completed'
                       ? 'bg-[#3FB950]/20 text-[#3FB950]'
                       : lastRun.status === 'running'
-                      ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
-                      : 'bg-[#F85149]/20 text-[#F85149]'
-                  }`}>
+                        ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
+                        : 'bg-[#F85149]/20 text-[#F85149]'
+                    }`}>
                     {lastRun.status.toUpperCase()}
                   </span>
                 </div>
@@ -663,10 +661,10 @@ export default function Pipeline() {
                         >
                           <TableCell className="text-[#8B949E] font-mono text-xs">{i + 1}</TableCell>
                           <TableCell className="font-mono text-sm text-[#E6EDF3]">
-                            {lat.toFixed(6)}
+                            {(lat ?? 0).toFixed(6)}
                           </TableCell>
                           <TableCell className="font-mono text-sm text-[#E6EDF3]">
-                            {lng.toFixed(6)}
+                            {(lng ?? 0).toFixed(6)}
                           </TableCell>
                           <TableCell>
                             <span className={`text-sm font-semibold ${pct >= 75 ? 'text-[#F85149]' : 'text-[#D29922]'}`}>
@@ -693,11 +691,11 @@ export default function Pipeline() {
                   <div className="flex items-center justify-between px-4 py-2 border-b border-[#30363D]">
                     <div>
                       <span className="text-sm font-medium text-[#E6EDF3]">
-                        Site #{streetViewPoint.index + 1} — {streetViewPoint.lat.toFixed(6)}, {streetViewPoint.lng.toFixed(6)}
+                        Site #{streetViewPoint.index + 1} — {(streetViewPoint.lat ?? 0).toFixed(6)}, {(streetViewPoint.lng ?? 0).toFixed(6)}
                       </span>
                       {svPanoLoc && (
                         <span className="ml-3 text-xs text-[#8B949E]">
-                          (nearest photo: {svPanoLoc.lat.toFixed(5)}, {svPanoLoc.lng.toFixed(5)}, facing the site)
+                          (nearest photo: {(svPanoLoc.lat ?? 0).toFixed(5)}, {(svPanoLoc.lng ?? 0).toFixed(5)}, facing the site)
                         </span>
                       )}
                     </div>
@@ -800,30 +798,28 @@ export default function Pipeline() {
                         {new Date(run.run_at).toLocaleString()}
                       </TableCell>
                       <TableCell>
-                        <span className={`inline-block px-2 py-1 rounded text-xs font-medium ${
-                          run.model_used === 'sam_deterministic'
+                        <span className={`inline-block px-2 py-1 rounded text-xs font-medium ${run.model_used === 'sam_deterministic'
                             ? 'bg-[#A371F7]/20 text-[#A371F7]'
                             : run.model_used === 'gee_random_forest'
-                            ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
-                            : 'bg-[#8B949E]/20 text-[#8B949E]'
-                        }`}>
+                              ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
+                              : 'bg-[#8B949E]/20 text-[#8B949E]'
+                          }`}>
                           {run.model_used === 'sam_deterministic'
                             ? 'SAM'
                             : run.model_used === 'gee_random_forest'
-                            ? 'GEE RF'
-                            : run.model_used ?? '—'}
+                              ? 'GEE RF'
+                              : run.model_used ?? '—'}
                         </span>
                       </TableCell>
                       <TableCell className="text-[#E6EDF3]">{run.seed_count}</TableCell>
                       <TableCell className="text-[#E6EDF3]">{run.targets_generated}</TableCell>
                       <TableCell>
-                        <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${
-                          run.status === 'success' || run.status === 'completed'
+                        <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${run.status === 'success' || run.status === 'completed'
                             ? 'bg-[#3FB950]/20 text-[#3FB950]'
                             : run.status === 'running'
-                            ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
-                            : 'bg-[#F85149]/20 text-[#F85149]'
-                        }`}>
+                              ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
+                              : 'bg-[#F85149]/20 text-[#F85149]'
+                          }`}>
                           {run.status.toUpperCase()}
                         </span>
                       </TableCell>
