@@ -14,13 +14,15 @@ export interface Habitat {
   id: string;
   coordinates: { lat: number; lng: number };
   probability: number;
-  risk_level: 'high' | 'medium';
+  risk_level: 'high' | 'medium' | 'none';
   status: 'pending' | 'in_progress' | 'treated';
   assigned_team: string;
   last_updated: string;
   notes: string;
   proof_photo?: string; // Base64 encoded image data URL
-  source?: 'target' | 'prediction_raw' | 'prediction_clustered';
+  source?: 'target' | 'prediction_raw' | 'prediction_clustered' | 'training_point';
+  seed_label?: 'present' | 'absent';
+  custom_color?: string;
   run_id?: string;
   run_label?: string;
 }

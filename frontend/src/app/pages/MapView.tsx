@@ -9,8 +9,17 @@ import { Textarea } from '../components/ui/textarea';
 import { Label } from '../components/ui/label';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { Habitat } from '../../lib/mockData';
-import { getAllHabitats, loadHabitats, updateHabitatStatus, updateHabitatNotes, updateHabitatPhoto } from '../../lib/habitatStore';
-import { fetchPredictionHabitats, fetchPredictionPointRuns, type PredictionPointRun } from '../../lib/api';
+import {
+  getAllHabitats,
+  loadHabitats,
+  updateHabitatStatus,
+  updateHabitatNotes,
+  updateHabitatPhoto,
+  toStatusLabel,
+  getHabitatColorOverride,
+  setHabitatColorOverride,
+} from '../../lib/habitatStore';
+import { fetchPredictionHabitats, fetchPredictionPointRuns, fetchSeeds, type PredictionPointRun } from '../../lib/api';
 import '../../styles/leaflet.css';
 
 export default function MapView() {
@@ -19,6 +28,7 @@ export default function MapView() {
 
   const [selectedHabitat, setSelectedHabitat] = useState<Habitat | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [colorMode, setColorMode] = useState<'status' | 'risk'>('status');
   const [pointSource, setPointSource] = useState<string>('targets_and_raw');
   const [selectedRunId, setSelectedRunId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -26,6 +36,21 @@ export default function MapView() {
   const [uploadedPhoto, setUploadedPhoto] = useState<string | null>(null);
   const [showPhotoRequiredDialog, setShowPhotoRequiredDialog] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
+  const applyColorProfile = (habitat: Habitat, overrideColor?: string | null): Habitat => {
+    const selectedColor = (overrideColor ?? habitat.custom_color ?? '').toLowerCase();
+    if (!selectedColor) return habitat;
+    const color = selectedColor;
+    if (color === '#f85149') {
+      return { ...habitat, probability: 85, risk_level: 'high' };
+    }
+    if (color === '#d29922') {
+      return { ...habitat, probability: 55, risk_level: 'medium' };
+    }
+    if (color === '#3fb950') {
+      return { ...habitat, probability: 30, risk_level: 'none' };
+    }
+    return habitat;
+  };
   const runLabelById = useMemo(
     () =>
       Object.fromEntries(
@@ -65,6 +90,24 @@ export default function MapView() {
         nextHabitats.push(...await loadHabitats());
       }
 
+      if (pointSource === 'training_points') {
+        const seeds = await fetchSeeds();
+        nextHabitats.push(
+          ...seeds.map((seed) => ({
+            id: seed.id,
+            coordinates: { lat: seed.lat, lng: seed.lng },
+            probability: seed.label === 'present' ? 85 : 30,
+            risk_level: seed.label === 'present' ? 'high' : 'none',
+            status: 'pending' as const,
+            assigned_team: seed.submitted_by || 'Training',
+            last_updated: seed.created_at,
+            notes: seed.notes || '',
+            source: 'training_point' as const,
+            seed_label: seed.label,
+          })),
+        );
+      }
+
       const resolvedRunId =
         selectedRunId || predictionRuns[0]?.run_id;
       if (
@@ -86,10 +129,14 @@ export default function MapView() {
       }
 
       if (cancelled) return;
-      setHabitats(nextHabitats);
+      const withOverrides = nextHabitats.map((h) => {
+        const override = getHabitatColorOverride(h.id);
+        return applyColorProfile(override ? { ...h, custom_color: override } : h);
+      });
+      setHabitats(withOverrides);
       setSelectedHabitat((current) =>
-        current && nextHabitats.some((habitat) => habitat.id === current.id)
-          ? current
+        current && withOverrides.some((habitat) => habitat.id === current.id)
+          ? (withOverrides.find((habitat) => habitat.id === current.id) ?? current)
           : null,
       );
     };
@@ -104,6 +151,14 @@ export default function MapView() {
       cancelled = true;
     };
   }, [dataVersion, pointSource, predictionRuns, runLabelById, selectedRunId]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      // Poll for live updates from the API so status changes appear quickly.
+      setDataVersion((version) => version + 1);
+    }, 8000);
+    return () => clearInterval(interval);
+  }, []);
 
   const filteredHabitats = useMemo(() => {
     let result = habitats;
@@ -153,7 +208,7 @@ export default function MapView() {
     }
   };
 
-  const handleMarkAsTreated = () => {
+  const handleMarkAsDone = () => {
     if (!selectedHabitat || selectedHabitat.source !== 'target') return;
 
     // Check if photo has been uploaded and saved
@@ -171,8 +226,31 @@ export default function MapView() {
       }
     }
 
-    // Now mark as treated
+    // Now mark as done (backend status: treated)
     handleStatusChange('treated');
+  };
+
+  const handleTogglePendingDone = () => {
+    if (!selectedHabitat || selectedHabitat.source !== 'target') return;
+    const nextStatus = selectedHabitat.status === 'treated' ? 'pending' : 'treated';
+    handleStatusChange(nextStatus);
+  };
+
+  const handleManualColor = (color: string | null) => {
+    if (!selectedHabitat) return;
+    setHabitatColorOverride(selectedHabitat.id, color);
+    setHabitats((prev) =>
+      prev.map((h) =>
+        h.id === selectedHabitat.id
+          ? applyColorProfile({ ...h, custom_color: color ?? undefined }, color)
+          : h,
+      ),
+    );
+    setSelectedHabitat((prev) => {
+      if (!prev) return prev;
+      return applyColorProfile({ ...prev, custom_color: color ?? undefined }, color);
+    });
+    setDataVersion((version) => version + 1);
   };
 
   const handleExport = async (format: 'csv' | 'geojson') => {
@@ -266,7 +344,17 @@ export default function MapView() {
                 <SelectItem value="all">All Status</SelectItem>
                 <SelectItem value="pending">Pending</SelectItem>
                 <SelectItem value="in_progress">In Progress</SelectItem>
-                <SelectItem value="treated">Treated</SelectItem>
+                <SelectItem value="treated">Done</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select value={colorMode} onValueChange={(value) => setColorMode(value as 'status' | 'risk')}>
+              <SelectTrigger className="w-52 bg-[#0D1117] border-[#30363D] text-[#E6EDF3]">
+                <SelectValue placeholder="Color mode" />
+              </SelectTrigger>
+              <SelectContent className="bg-[#161B22] border-[#30363D]">
+                <SelectItem value="status">Status Colors (R/Y/G)</SelectItem>
+                <SelectItem value="risk">Risk Colors</SelectItem>
               </SelectContent>
             </Select>
 
@@ -276,6 +364,7 @@ export default function MapView() {
               </SelectTrigger>
               <SelectContent className="bg-[#161B22] border-[#30363D]">
                 <SelectItem value="targets">Operational Targets</SelectItem>
+                <SelectItem value="training_points">Training Points (Seeds)</SelectItem>
                 <SelectItem value="raw_predictions">Saved Raw Predictions</SelectItem>
                 <SelectItem value="clustered_predictions">Saved Clustered Predictions</SelectItem>
                 <SelectItem value="targets_and_raw">Targets + Raw Predictions</SelectItem>
@@ -331,6 +420,7 @@ export default function MapView() {
           habitats={filteredHabitats}
           selectedHabitat={selectedHabitat}
           onHabitatClick={handleHabitatClick}
+          colorMode={colorMode}
         />
 
         {/* Side panel */}
@@ -368,6 +458,8 @@ export default function MapView() {
                     ? 'Saved Raw Prediction'
                     : selectedHabitat.source === 'prediction_clustered'
                       ? 'Saved Clustered Prediction'
+                      : selectedHabitat.source === 'training_point'
+                        ? `Training Point (${selectedHabitat.seed_label === 'present' ? 'Habitat Present' : 'Habitat Absent'})`
                       : 'Operational Target'}
                 </div>
               </div>
@@ -384,7 +476,9 @@ export default function MapView() {
                   <div className="text-sm text-[#8B949E] mb-1">Probability</div>
                   <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${selectedHabitat.probability >= 85
                       ? 'bg-[#F85149]/20 text-[#F85149]'
-                      : 'bg-[#D29922]/20 text-[#D29922]'
+                      : selectedHabitat.probability >= 40
+                        ? 'bg-[#D29922]/20 text-[#D29922]'
+                        : 'bg-[#3FB950]/20 text-[#3FB950]'
                     }`}>
                     {selectedHabitat.probability}% Risk
                   </div>
@@ -394,10 +488,54 @@ export default function MapView() {
                   <div className="text-sm text-[#8B949E] mb-1">Risk Level</div>
                   <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${selectedHabitat.risk_level === 'high'
                       ? 'bg-[#F85149]/20 text-[#F85149]'
-                      : 'bg-[#D29922]/20 text-[#D29922]'
+                      : selectedHabitat.risk_level === 'medium'
+                        ? 'bg-[#D29922]/20 text-[#D29922]'
+                        : 'bg-[#3FB950]/20 text-[#3FB950]'
                     }`}>
-                    {selectedHabitat.risk_level.toUpperCase()}
+                    {selectedHabitat.risk_level === 'none' ? 'NO RISK' : selectedHabitat.risk_level.toUpperCase()}
                   </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-sm text-[#8B949E] mb-2">Manual Marker Color (optional)</div>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleManualColor('#F85149')}
+                    className="border-[#30363D] text-[#F85149] hover:bg-[#30363D]"
+                  >
+                    Red
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleManualColor('#D29922')}
+                    className="border-[#30363D] text-[#D29922] hover:bg-[#30363D]"
+                  >
+                    Yellow
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleManualColor('#3FB950')}
+                    className="border-[#30363D] text-[#3FB950] hover:bg-[#30363D]"
+                  >
+                    Green
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleManualColor(null)}
+                    className="border-[#30363D] text-[#E6EDF3] hover:bg-[#30363D]"
+                  >
+                    Reset
+                  </Button>
                 </div>
               </div>
 
@@ -422,9 +560,12 @@ export default function MapView() {
                       <SelectContent className="bg-[#161B22] border-[#30363D]">
                         <SelectItem value="pending">Pending</SelectItem>
                         <SelectItem value="in_progress">In Progress</SelectItem>
-                        <SelectItem value="treated">Treated</SelectItem>
+                        <SelectItem value="treated">Done</SelectItem>
                       </SelectContent>
                     </Select>
+                    <div className="mt-2 text-xs text-[#8B949E]">
+                      Current: {toStatusLabel(selectedHabitat.status)}
+                    </div>
                   </div>
 
                   <div>
@@ -452,11 +593,18 @@ export default function MapView() {
                       Save Notes
                     </Button>
                     <Button
-                      onClick={handleMarkAsTreated}
+                      onClick={handleMarkAsDone}
                       disabled={selectedHabitat.status === 'treated'}
                       className="flex-1 bg-[#3FB950] hover:bg-[#3FB950]/90 text-[#0D1117]"
                     >
-                      Mark as Treated
+                      Mark as Done
+                    </Button>
+                    <Button
+                      onClick={handleTogglePendingDone}
+                      variant="outline"
+                      className="flex-1 border-[#30363D] text-[#E6EDF3] hover:bg-[#30363D]"
+                    >
+                      Toggle Pending/Done
                     </Button>
                   </div>
 
@@ -466,7 +614,7 @@ export default function MapView() {
                     </Label>
                     <div className="text-xs text-[#8B949E] mt-1 mb-2">
                       {selectedHabitat.status !== 'treated'
-                        ? 'Required before marking as treated'
+                        ? 'Required before marking as done'
                         : 'Photo proof on file'}
                     </div>
                     <div className="mt-2">
@@ -522,7 +670,7 @@ export default function MapView() {
             <AlertDialogHeader>
               <AlertDialogTitle className="text-[#E6EDF3]">Photo Required</AlertDialogTitle>
               <AlertDialogDescription className="text-[#8B949E]">
-                A proof photo of the covered habitat is required before marking this habitat as treated. Please upload a photo first.
+                A proof photo of the covered habitat is required before marking this habitat as done. Please upload a photo first.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

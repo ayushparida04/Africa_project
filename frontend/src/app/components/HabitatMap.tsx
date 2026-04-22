@@ -2,14 +2,22 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Habitat } from '../../lib/mockData';
+import { getRiskLevel, formatProbability } from '../../lib/risk';
+import { getRiskColor, getStatusColor } from '../../lib/markerColor';
 
 interface HabitatMapProps {
   habitats: Habitat[];
   selectedHabitat: Habitat | null;
   onHabitatClick: (habitat: Habitat) => void;
+  colorMode?: 'status' | 'risk';
 }
 
-export default function HabitatMap({ habitats, selectedHabitat, onHabitatClick }: HabitatMapProps) {
+export default function HabitatMap({
+  habitats,
+  selectedHabitat,
+  onHabitatClick,
+  colorMode = 'status',
+}: HabitatMapProps) {
   const mapRef = useRef<L.Map | null>(null);
   const markersRef = useRef<Map<string, L.CircleMarker>>(new Map());
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -53,7 +61,7 @@ export default function HabitatMap({ habitats, selectedHabitat, onHabitatClick }
     // Add new markers
     habitats.forEach((habitat) => {
       if (!habitat.coordinates?.lat || !habitat.coordinates?.lng) return;
-      const color = getMarkerColor(habitat);
+      const color = getMarkerColor(habitat, colorMode);
       const isHighRisk = habitat.risk_level === 'high' && habitat.status === 'pending';
       
       const marker = L.circleMarker([habitat.coordinates.lat, habitat.coordinates.lng], {
@@ -73,7 +81,7 @@ export default function HabitatMap({ habitats, selectedHabitat, onHabitatClick }
       marker.bindTooltip(
         `<div class="font-mono text-xs">
           <div class="font-semibold">${habitat.id}</div>
-          <div>${habitat.probability}% Risk</div>
+          <div>${formatProbability(habitat.probability)} (${getRiskLevel(habitat.probability)})</div>
           <div>${
             habitat.source === 'prediction_raw'
               ? 'Saved raw prediction'
@@ -99,7 +107,7 @@ export default function HabitatMap({ habitats, selectedHabitat, onHabitatClick }
         animate: false,
       });
     }
-  }, [habitats, onHabitatClick]);
+  }, [habitats, onHabitatClick, colorMode]);
   
   // Highlight selected marker
   useEffect(() => {
@@ -124,23 +132,23 @@ export default function HabitatMap({ habitats, selectedHabitat, onHabitatClick }
   return <div ref={mapContainerRef} className="w-full h-full" />;
 }
 
-function getMarkerColor(habitat: Habitat): string {
-  if (habitat.source === 'prediction_raw') {
-    return '#A371F7';
-  }
-  if (habitat.source === 'prediction_clustered') {
-    return '#58A6FF';
+function getMarkerColor(habitat: Habitat, colorMode: 'status' | 'risk'): string {
+  if (habitat.custom_color) {
+    return habitat.custom_color;
   }
 
-  const status = habitat.status;
-  switch (status) {
-    case 'pending':
-      return '#F85149'; // Red
-    case 'in_progress':
-      return '#D29922'; // Amber
-    case 'treated':
-      return '#3FB950'; // Green
-    default:
-      return '#8B949E'; // Gray
+  const derivedRiskColor = getRiskColor(getRiskLevel(habitat.probability));
+
+  if (colorMode === 'risk') {
+    return derivedRiskColor;
   }
+
+  // Non-operational points (training + prediction points) should still follow
+  // probability/risk-derived R/Y/G coding so all markers remain consistent.
+  if (habitat.source === 'training_point' || habitat.source === 'prediction_raw' || habitat.source === 'prediction_clustered') {
+    return derivedRiskColor;
+  }
+
+  // Operational targets in status mode: pending=red, in_progress=yellow, done=green.
+  return getStatusColor(habitat.status);
 }

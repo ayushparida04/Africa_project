@@ -385,7 +385,7 @@ export default function Dashboard() {
                     <SelectItem value="all">All Status</SelectItem>
                     <SelectItem value="pending">Pending</SelectItem>
                     <SelectItem value="in_progress">In Progress</SelectItem>
-                    <SelectItem value="treated">Treated</SelectItem>
+                    <SelectItem value="treated">Done</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -460,7 +460,9 @@ export default function Dashboard() {
                             <TableCell>
                               <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${habitat.probability >= 85
                                 ? 'bg-[#F85149]/20 text-[#F85149]'
-                                : 'bg-[#D29922]/20 text-[#D29922]'
+                                : habitat.probability >= 40
+                                  ? 'bg-[#D29922]/20 text-[#D29922]'
+                                  : 'bg-[#3FB950]/20 text-[#3FB950]'
                                 }`}>
                                 {habitat.probability}%
                               </span>
@@ -472,7 +474,11 @@ export default function Dashboard() {
                                   ? 'bg-[#D29922]/20 text-[#D29922]'
                                   : 'bg-[#F85149]/20 text-[#F85149]'
                                 }`}>
-                                {habitat.status === 'in_progress' ? 'In Progress' : habitat.status.charAt(0).toUpperCase() + habitat.status.slice(1)}
+                                {habitat.status === 'in_progress'
+                                  ? 'In Progress'
+                                  : habitat.status === 'treated'
+                                    ? 'Done'
+                                    : habitat.status.charAt(0).toUpperCase() + habitat.status.slice(1)}
                               </span>
                             </TableCell>
                             <TableCell className="text-sm text-[#8B949E]">
@@ -493,7 +499,9 @@ export default function Dashboard() {
                                     </div>
                                     <div>
                                       <div className="text-xs text-[#8B949E] mb-1">Risk Level</div>
-                                      <div className="text-sm text-[#E6EDF3]">{habitat.risk_level.toUpperCase()}</div>
+                                      <div className="text-sm text-[#E6EDF3]">
+                                        {habitat.risk_level === 'none' ? 'NO RISK' : habitat.risk_level.toUpperCase()}
+                                      </div>
                                     </div>
                                     <div>
                                       <div className="text-xs text-[#8B949E] mb-1">Full ID</div>

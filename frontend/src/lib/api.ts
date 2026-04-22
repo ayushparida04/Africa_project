@@ -41,6 +41,8 @@ interface ApiTargetCollection {
 function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
   const p = f.properties;
   const score = Math.round(p.priority_score * 100);
+  const riskLevel: Habitat['risk_level'] =
+    score > 70 ? 'high' : score >= 40 ? 'medium' : 'none';
   const statusMap: Record<string, Habitat['status']> = {
     pending: 'pending',
     treated: 'treated',
@@ -63,7 +65,7 @@ function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
     id: p.id,
     coordinates: { lat, lng },
     probability: score,
-    risk_level: score >= 75 ? 'high' : 'medium',
+    risk_level: riskLevel,
     status: statusMap[p.status] ?? 'pending',
     assigned_team: `Team ${String.fromCharCode(65 + (index % 4))}`,
     last_updated: p.updated_at,
@@ -114,11 +116,13 @@ function predictionToHabitat(
 ): Habitat {
   const [lng, lat] = f.geometry.coordinates;
   const score = Math.round(f.properties.priority_score * 100);
+  const riskLevel: Habitat['risk_level'] =
+    score > 70 ? 'high' : score >= 40 ? 'medium' : 'none';
   return {
     id: f.properties.id,
     coordinates: { lat, lng },
     probability: score,
-    risk_level: score >= 75 ? 'high' : 'medium',
+    risk_level: riskLevel,
     status: 'pending',
     assigned_team: 'Unassigned',
     last_updated: f.properties.created_at,

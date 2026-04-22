@@ -10,6 +10,28 @@ import {
 let habitats: Habitat[] = [...mockHabitats];
 let groundTruthPoints: GroundTruthPoint[] = [...mockGroundTruthPoints];
 let apiAvailable: boolean | null = null;
+const COLOR_OVERRIDES_KEY = 'habitatscan_color_overrides';
+
+function readColorOverrides(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(COLOR_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeColorOverrides(overrides: Record<string, string>): void {
+  localStorage.setItem(COLOR_OVERRIDES_KEY, JSON.stringify(overrides));
+}
+
+function withColorOverride(h: Habitat): Habitat {
+  const color = readColorOverrides()[h.id];
+  if (!color) return h;
+  return { ...h, custom_color: color };
+}
 
 async function checkApi(): Promise<boolean> {
   if (apiAvailable !== null) return apiAvailable;
@@ -25,7 +47,7 @@ async function checkApi(): Promise<boolean> {
 // ── Habitats (backed by /targets) ───────────────────────────────────
 
 export function getAllHabitats(): Habitat[] {
-  return [...habitats];
+  return habitats.map(withColorOverride);
 }
 
 export async function loadHabitats(): Promise<Habitat[]> {
@@ -36,11 +58,12 @@ export async function loadHabitats(): Promise<Habitat[]> {
       /* keep existing in-memory data */
     }
   }
-  return [...habitats];
+  return habitats.map(withColorOverride);
 }
 
 export function getHabitatById(id: string): Habitat | undefined {
-  return habitats.find((h) => h.id === id);
+  const habitat = habitats.find((h) => h.id === id);
+  return habitat ? withColorOverride(habitat) : undefined;
 }
 
 export async function updateHabitatStatus(
@@ -61,7 +84,13 @@ export async function updateHabitatStatus(
 
   habitat.status = status;
   habitat.last_updated = new Date().toISOString();
-  return { ...habitat };
+  return withColorOverride({ ...habitat });
+}
+
+export function toStatusLabel(status: Habitat['status']): 'Pending' | 'In Progress' | 'Done' {
+  if (status === 'in_progress') return 'In Progress';
+  if (status === 'treated') return 'Done';
+  return 'Pending';
 }
 
 export function updateHabitatNotes(id: string, notes: string): Habitat | null {
@@ -69,7 +98,7 @@ export function updateHabitatNotes(id: string, notes: string): Habitat | null {
   if (!habitat) return null;
   habitat.notes = notes;
   habitat.last_updated = new Date().toISOString();
-  return { ...habitat };
+  return withColorOverride({ ...habitat });
 }
 
 export function updateHabitatPhoto(id: string, photoDataUrl: string): Habitat | null {
@@ -77,7 +106,21 @@ export function updateHabitatPhoto(id: string, photoDataUrl: string): Habitat | 
   if (!habitat) return null;
   habitat.proof_photo = photoDataUrl;
   habitat.last_updated = new Date().toISOString();
-  return { ...habitat };
+  return withColorOverride({ ...habitat });
+}
+
+export function getHabitatColorOverride(id: string): string | null {
+  return readColorOverrides()[id] ?? null;
+}
+
+export function setHabitatColorOverride(id: string, color: string | null): void {
+  const overrides = readColorOverrides();
+  if (!color) {
+    delete overrides[id];
+  } else {
+    overrides[id] = color;
+  }
+  writeColorOverrides(overrides);
 }
 
 // ── Ground Truth (backed by /seeds) ─────────────────────────────────
