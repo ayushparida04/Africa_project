@@ -42,7 +42,7 @@ class GEEPipelineRequest(BaseModel):
 
 
 class TargetStatusUpdate(BaseModel):
-    status: Literal["pending", "treated", "cleared"]
+    status: Literal["pending", "in_progress", "treated", "cleared"]
 
 
 class TargetResponse(BaseModel):

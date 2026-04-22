@@ -45,6 +45,7 @@ function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
     score > 70 ? 'high' : score >= 40 ? 'medium' : 'none';
   const statusMap: Record<string, Habitat['status']> = {
     pending: 'pending',
+    in_progress: 'in_progress',
     treated: 'treated',
     cleared: 'treated',
   };
@@ -161,7 +162,7 @@ export async function fetchPredictionHabitats({
 
 export async function updateHabitatStatusApi(
   id: string,
-  status: 'pending' | 'treated' | 'cleared',
+  status: 'pending' | 'in_progress' | 'treated' | 'cleared',
 ): Promise<ApiTarget> {
   return apiFetch<ApiTarget>(`/targets/${id}`, {
     method: 'PATCH',

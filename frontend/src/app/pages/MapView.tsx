@@ -20,6 +20,8 @@ import {
   setHabitatColorOverride,
 } from '../../lib/habitatStore';
 import { fetchPredictionHabitats, fetchPredictionPointRuns, fetchSeeds, type PredictionPointRun } from '../../lib/api';
+import { getStatusColor, getRiskColor } from '../../lib/markerColor';
+import { getRiskLevel } from '../../lib/risk';
 import '../../styles/leaflet.css';
 
 export default function MapView() {
@@ -36,6 +38,27 @@ export default function MapView() {
   const [uploadedPhoto, setUploadedPhoto] = useState<string | null>(null);
   const [showPhotoRequiredDialog, setShowPhotoRequiredDialog] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
+  const STATUS_COLOR_MAP: Record<'pending' | 'in_progress' | 'treated', string> = {
+    pending: '#f85149',
+    in_progress: '#d29922',
+    treated: '#3fb950',
+  };
+  const getDisplayColor = (habitat: Habitat): string => {
+    if (habitat.custom_color) return habitat.custom_color.toLowerCase();
+
+    const riskColor = getRiskColor(getRiskLevel(habitat.probability)).toLowerCase();
+    if (colorMode === 'risk') return riskColor;
+
+    if (
+      habitat.source === 'training_point' ||
+      habitat.source === 'prediction_raw' ||
+      habitat.source === 'prediction_clustered'
+    ) {
+      return riskColor;
+    }
+
+    return getStatusColor(habitat.status).toLowerCase();
+  };
   const applyColorProfile = (habitat: Habitat, overrideColor?: string | null): Habitat => {
     const selectedColor = (overrideColor ?? habitat.custom_color ?? '').toLowerCase();
     if (!selectedColor) return habitat;
@@ -50,6 +73,12 @@ export default function MapView() {
       return { ...habitat, probability: 30, risk_level: 'none' };
     }
     return habitat;
+  };
+  const getStatusBucketFromColor = (habitat: Habitat): 'pending' | 'in_progress' | 'treated' => {
+    const color = getDisplayColor(habitat);
+    if (color === STATUS_COLOR_MAP.pending) return 'pending';
+    if (color === STATUS_COLOR_MAP.in_progress) return 'in_progress';
+    return 'treated';
   };
   const runLabelById = useMemo(
     () =>
@@ -165,7 +194,7 @@ export default function MapView() {
 
     // Filter by status
     if (statusFilter !== 'all') {
-      result = result.filter((h) => h.status === statusFilter);
+      result = result.filter((h) => getStatusBucketFromColor(h) === statusFilter);
     }
 
     // Filter by search query
@@ -180,7 +209,7 @@ export default function MapView() {
     }
 
     return result;
-  }, [habitats, statusFilter, searchQuery]);
+  }, [habitats, statusFilter, searchQuery, colorMode]);
 
   const handleHabitatClick = (habitat: Habitat) => {
     setSelectedHabitat(habitat);
@@ -236,8 +265,19 @@ export default function MapView() {
     handleStatusChange(nextStatus);
   };
 
-  const handleManualColor = (color: string | null) => {
+  const handleManualColor = async (color: string | null) => {
     if (!selectedHabitat) return;
+    if (selectedHabitat.source === 'target' && color) {
+      const statusFromColor: Record<string, Habitat['status']> = {
+        '#F85149': 'pending',
+        '#D29922': 'in_progress',
+        '#3FB950': 'treated',
+      };
+      const mappedStatus = statusFromColor[color.toUpperCase()];
+      if (mappedStatus) {
+        await updateHabitatStatus(selectedHabitat.id, mappedStatus);
+      }
+    }
     setHabitatColorOverride(selectedHabitat.id, color);
     setHabitats((prev) =>
       prev.map((h) =>

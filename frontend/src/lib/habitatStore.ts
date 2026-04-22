@@ -75,8 +75,7 @@ export async function updateHabitatStatus(
 
   if (await checkApi()) {
     try {
-      const backendStatus = status === 'in_progress' ? 'pending' : status;
-      await updateHabitatStatusApi(id, backendStatus as 'pending' | 'treated' | 'cleared');
+      await updateHabitatStatusApi(id, status as 'pending' | 'in_progress' | 'treated' | 'cleared');
     } catch {
       /* fall through to local update */
     }
