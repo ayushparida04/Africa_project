@@ -214,7 +214,7 @@ export default function Dashboard() {
                 <div className="p-3 rounded-lg bg-[#0D1117] border border-[#30363D]">
                   <div className="flex items-center gap-2 mb-2">
                     <div className="w-3 h-3 rounded-full bg-[#3FB950]" />
-                    <span className="text-sm text-[#E6EDF3]">Completed</span>
+                    <span className="text-sm text-[#E6EDF3]">Treated</span>
                   </div>
                   <div className="text-2xl font-semibold text-[#E6EDF3]">{treated}</div>
                   <div className="text-xs text-[#8B949E] mt-1">
@@ -385,7 +385,7 @@ export default function Dashboard() {
                     <SelectItem value="all">All Status</SelectItem>
                     <SelectItem value="pending">Pending</SelectItem>
                     <SelectItem value="in_progress">In Progress</SelectItem>
-                    <SelectItem value="treated">Done</SelectItem>
+                    <SelectItem value="treated">Treated</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -477,7 +477,7 @@ export default function Dashboard() {
                                 {habitat.status === 'in_progress'
                                   ? 'In Progress'
                                   : habitat.status === 'treated'
-                                    ? 'Done'
+                                    ? 'Treated'
                                     : habitat.status.charAt(0).toUpperCase() + habitat.status.slice(1)}
                               </span>
                             </TableCell>

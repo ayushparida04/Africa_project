@@ -16,7 +16,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 // ── Targets → Habitats ──────────────────────────────────────────────
 
-interface ApiTarget {
+export interface ApiTarget {
   id: string;
   longitude: number;
   latitude: number;
@@ -41,14 +41,21 @@ interface ApiTargetCollection {
 function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
   const p = f.properties;
   const score = Math.round(p.priority_score * 100);
-  const riskLevel: Habitat['risk_level'] =
-    score > 70 ? 'high' : score >= 40 ? 'medium' : 'none';
   const statusMap: Record<string, Habitat['status']> = {
     pending: 'pending',
     in_progress: 'in_progress',
     treated: 'treated',
     cleared: 'treated',
   };
+  const resolvedStatus = statusMap[p.status] ?? 'pending';
+  const riskLevel: Habitat['risk_level'] =
+    resolvedStatus === 'treated'
+      ? 'none'
+      : score > 70
+        ? 'high'
+        : score >= 40
+          ? 'medium'
+          : 'none';
 
   // Validate coordinates - use geometry if properties are missing
   let lat = p.latitude;
@@ -65,9 +72,9 @@ function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
   return {
     id: p.id,
     coordinates: { lat, lng },
-    probability: score,
+    probability: resolvedStatus === 'treated' ? 0 : score,
     risk_level: riskLevel,
-    status: statusMap[p.status] ?? 'pending',
+    status: resolvedStatus,
     assigned_team: `Team ${String.fromCharCode(65 + (index % 4))}`,
     last_updated: p.updated_at,
     notes: '',

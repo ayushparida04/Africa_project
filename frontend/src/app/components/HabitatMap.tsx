@@ -133,10 +133,6 @@ export default function HabitatMap({
 }
 
 function getMarkerColor(habitat: Habitat, colorMode: 'status' | 'risk'): string {
-  if (habitat.custom_color) {
-    return habitat.custom_color;
-  }
-
   const derivedRiskColor = getRiskColor(getRiskLevel(habitat.probability));
 
   if (colorMode === 'risk') {
@@ -149,6 +145,6 @@ function getMarkerColor(habitat: Habitat, colorMode: 'status' | 'risk'): string 
     return derivedRiskColor;
   }
 
-  // Operational targets in status mode: pending=red, in_progress=yellow, done=green.
+  // Operational targets in status mode: pending=red, in_progress=yellow, treated=green.
   return getStatusColor(habitat.status);
 }
