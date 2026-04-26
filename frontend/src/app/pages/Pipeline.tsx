@@ -192,7 +192,7 @@ export default function Pipeline() {
     features.forEach((f) => {
       const [lng, lat] = f.geometry.coordinates;
       const score = f.properties.priority_score;
-      const pct = Math.round(score * 100);
+      const pct = Math.round(score <= 1 ? score * 100 : score);
 
       const marker = L.circleMarker([lat, lng], {
         radius: 9,
@@ -279,9 +279,12 @@ export default function Pipeline() {
         try {
           result = await triggerGEEPipeline(regionPayload);
         } catch (geeErr) {
-          // GEE Random Forest failed — fall back to the SAM deterministic model.
-          // This covers both seed shortfalls (<50 seeds) and GEE computation errors.
-          // If SAM also fails, its error is surfaced to the user.
+          const message = geeErr instanceof Error ? geeErr.message : '';
+          if (!message.includes('Not enough training data for Random Forest')) {
+            throw geeErr;
+          }
+
+          // Only fall back to SAM when RF is unavailable due to too few seeds.
           result = await triggerSAMPipeline(regionPayload);
         }
 
@@ -642,7 +645,8 @@ export default function Pipeline() {
                   <TableBody>
                     {lastResult.high_risk_geojson.features.map((f, i) => {
                       const [lng, lat] = f.geometry.coordinates;
-                      const pct = Math.round(f.properties.priority_score * 100);
+                      const score = f.properties.priority_score;
+                      const pct = Math.round(score <= 1 ? score * 100 : score);
                       const isSelected = streetViewPoint?.index === i;
                       return (
                         <TableRow

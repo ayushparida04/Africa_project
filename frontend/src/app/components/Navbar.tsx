@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from 'react-router';
-import { Home, LogOut, Map, Play, Database } from 'lucide-react';
+import { Home, LogOut, Map, Play, Database, Satellite } from 'lucide-react';
 import { getAuth, clearAuth, getRoleHomePath } from '../../lib/auth';
 import { Button } from './ui/button';
 
@@ -48,6 +48,7 @@ export default function Navbar() {
     { label: 'Map', path: '/map', icon: Map, roles: ['field_worker', 'admin', 'pipeline_operator'] },
     { label: 'Pipeline', path: '/pipeline', icon: Play, roles: ['admin', 'pipeline_operator'] },
     { label: 'Training Data', path: '/dashboard/training-data', icon: Database, roles: ['admin'] },
+    { label: 'Data Quality', path: '/admin/data-quality', icon: Satellite, roles: ['admin'] },
   ].filter((item) => item.roles.includes(auth.role));
   
   return (

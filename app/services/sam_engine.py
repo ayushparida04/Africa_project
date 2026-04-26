@@ -104,6 +104,27 @@ def _calculate_indices(image: Any) -> Any:
     return image.addBands([ndwi, ndvi, mndwi])
 
 
+def _build_sentinel_composite(region: Any, start_date: str, end_date: str) -> Any:
+    """Build the Sentinel-2 composite used by SAM for a specific region."""
+    sentinel = (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(region)
+        .filterDate(start_date, end_date)
+        .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 10))
+        .select(["B2", "B3", "B4", "B8", "B11"])
+    )
+    # Fall back to relaxed cloud filter if no scenes pass the strict one.
+    if sentinel.size().getInfo() == 0:
+        sentinel = (
+            ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+            .filterBounds(region)
+            .filterDate(start_date, end_date)
+            .select(["B2", "B3", "B4", "B8", "B11"])
+        )
+
+    return sentinel.median()
+
+
 def _compute_mean_signature(
     indexed_image: Any,
     polygons: list[list[list[float]]],
@@ -122,7 +143,12 @@ def _compute_mean_signature(
         scale=10,
         maxPixels=1e13,
     )
-    return means.getInfo()  # type: ignore[return-value]
+    signature = means.getInfo()  # type: ignore[assignment]
+    if not signature or any(signature.get(b) is None for b in _SENTINEL_BANDS):
+        raise ValueError(
+            "Could not extract a valid SAM reference signature from the training points."
+        )
+    return signature  # type: ignore[return-value]
 
 
 def _build_sam_similarity_raster(
@@ -166,7 +192,8 @@ def run_sam_detection(
     start_date: str = "2020-01-01",
     end_date: str = "2024-12-31",
     max_points: int = 1000,
-    scale: int = 40,
+    scale: int = 10,
+    exclude_permanent_water: bool = True,
 ) -> list[dict[str, Any]]:
     """
     Run SAM habitat detection over a bounding box.
@@ -192,34 +219,26 @@ def run_sam_detection(
 
     west, south, east, north = bbox
     full_roi = ee.Geometry.Rectangle([float(west), float(south), float(east), float(north)])
+    reference_roi = ee.FeatureCollection([
+        ee.Feature(ee.Geometry.Polygon(p)) for p in reference_polygons
+    ]).geometry().bounds()
 
-    # ── Sentinel-2 median composite ──────────────────────────────────────────
-    sentinel = (
-        ee.ImageCollection("COPERNICUS/S2_SR")
-        .filterBounds(full_roi)
-        .filterDate(start_date, end_date)
-        .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 10))
-        .select(["B2", "B3", "B4", "B8", "B11"])
-    )
-    # Fall back to relaxed cloud filter if no scenes pass the strict one
-    strict_size = sentinel.size().getInfo()
-    if strict_size == 0:
-        sentinel = (
-            ee.ImageCollection("COPERNICUS/S2_SR")
-            .filterBounds(full_roi)
-            .filterDate(start_date, end_date)
-            .select(["B2", "B3", "B4", "B8", "B11"])
-        )
-
-    median_image  = sentinel.median()
-    indexed_image = _calculate_indices(median_image)
+    # Build separate composites: one over training references, one over target ROI.
+    reference_image = _build_sentinel_composite(reference_roi, start_date, end_date)
+    target_image = _build_sentinel_composite(full_roi, start_date, end_date)
+    reference_indexed_image = _calculate_indices(reference_image)
+    target_indexed_image = _calculate_indices(target_image)
 
     # ── Reference spectral signature ──────────────────────────────────────────
-    reference_signature = _compute_mean_signature(indexed_image, reference_polygons)
+    reference_signature = _compute_mean_signature(
+        reference_indexed_image, reference_polygons
+    )
 
     # ── SAM similarity raster + threshold ─────────────────────────────────────
     thresh = similarity_threshold / 100.0 if similarity_threshold > 1 else similarity_threshold
-    similarity_raster = _build_sam_similarity_raster(indexed_image, reference_signature)
+    similarity_raster = _build_sam_similarity_raster(
+        target_indexed_image, reference_signature
+    )
 
     # ── Permanent-water exclusion via JRC Global Surface Water ───────────────
     # JRC dataset maps 30+ years of Landsat-derived surface water occurrence (0–100%).
@@ -231,11 +250,13 @@ def run_sam_detection(
 
     # Require some moisture on land: MNDWI > -0.3 catches seasonal dry breeding sites,
     # drainage ditches, flooded low-lying land, and small stagnant pools.
-    mndwi        = indexed_image.select("mndwi")
+    mndwi        = target_indexed_image.select("mndwi")
     moist_mask   = mndwi.gt(-0.2)
 
     sam_mask      = similarity_raster.gte(thresh)
-    combined_mask = sam_mask.And(perm_water_mask).And(moist_mask)
+    combined_mask = sam_mask.And(moist_mask)
+    if exclude_permanent_water:
+        combined_mask = combined_mask.And(perm_water_mask)
     masked_raster = similarity_raster.updateMask(combined_mask)
 
     # ── Sample detection points ───────────────────────────────────────────────
@@ -255,7 +276,7 @@ def run_sam_detection(
         results.append({
             "longitude": float(coords[0]),
             "latitude":  float(coords[1]),
-            "score":     float(score),
+            "score":     float(score) * 100,
         })
 
     return results

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router';
-import { LayoutDashboard, Database, ChevronDown, ChevronUp, Image as ImageIcon, Play, Loader2, FlaskConical, Crosshair } from 'lucide-react';
+import { LayoutDashboard, Database, ChevronDown, ChevronUp, Image as ImageIcon, Play, Loader2, FlaskConical, Crosshair, Satellite } from 'lucide-react';
 import Navbar from '../components/Navbar';
 import LocationSelector, { type SelectedRegion } from '../components/LocationSelector';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -144,6 +144,14 @@ export default function Dashboard() {
             >
               <Database className="w-4 h-4 mr-3" />
               Training Data
+            </Button>
+            <Button
+              variant="ghost"
+              className="w-full justify-start text-[#8B949E] hover:text-[#E6EDF3] hover:bg-[#30363D]"
+              onClick={() => navigate('/admin/data-quality')}
+            >
+              <Satellite className="w-4 h-4 mr-3" />
+              Data Quality
             </Button>
             <Button
               variant="ghost"

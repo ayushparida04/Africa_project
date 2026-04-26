@@ -38,9 +38,13 @@ interface ApiTargetCollection {
   features: ApiTargetFeature[];
 }
 
+function toProbabilityPercent(score: number): number {
+  return Math.round(score <= 1 ? score * 100 : score);
+}
+
 function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
   const p = f.properties;
-  const score = Math.round(p.priority_score * 100);
+  const score = toProbabilityPercent(p.priority_score);
   const statusMap: Record<string, Habitat['status']> = {
     pending: 'pending',
     in_progress: 'in_progress',
@@ -123,7 +127,7 @@ function predictionToHabitat(
   runLabelById: Record<string, string>,
 ): Habitat {
   const [lng, lat] = f.geometry.coordinates;
-  const score = Math.round(f.properties.priority_score * 100);
+  const score = toProbabilityPercent(f.properties.priority_score);
   const riskLevel: Habitat['risk_level'] =
     score > 70 ? 'high' : score >= 40 ? 'medium' : 'none';
   return {

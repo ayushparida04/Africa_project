@@ -14,6 +14,21 @@ else:
 from ..config import GEE_PROJECT_ID, GEE_SERVICE_ACCOUNT_EMAIL, GEE_SERVICE_ACCOUNT_FILE
 
 
+def _mask_sentinel2_clouds(image: Any):
+    """Mask cloudy, shadowed, and invalid Sentinel-2 pixels using the SCL band."""
+    scl = image.select("SCL")
+    clear_mask = (
+        scl.neq(0)
+        .And(scl.neq(1))
+        .And(scl.neq(3))
+        .And(scl.neq(8))
+        .And(scl.neq(9))
+        .And(scl.neq(10))
+        .And(scl.neq(11))
+    )
+    return image.updateMask(clear_mask)
+
+
 class AedesEngine:
     def __init__(self, project_id: str):
         if ee is None:
@@ -115,7 +130,10 @@ class AedesEngine:
             .filterDate(start_date, end_date)
         )
 
-        clean_s2 = s2_collection.filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
+        clean_s2 = (
+            s2_collection.filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
+            .map(_mask_sentinel2_clouds)
+        )
         s2 = ee.Algorithms.If(
             clean_s2.size().eq(0),
             s2_collection.median().clip(region),
@@ -125,7 +143,7 @@ class AedesEngine:
 
         ndbi = s2.normalizedDifference(["B11", "B8"]).rename("urban_density")
         ndvi = s2.normalizedDifference(["B8", "B4"]).rename("vegetation_cover")
-        ndwi = s2.normalizedDifference(["B3", "B8"])
+        ndwi = s2.normalizedDifference(["B3", "B8"]).rename("ndwi")
         ndbi = ndbi.updateMask(ndwi.lt(0.3))
 
         landsat_collection = (
@@ -180,21 +198,31 @@ class AedesEngine:
             )
             .filter(ee.Filter.eq("instrumentMode", "IW"))
         )
-        sar_raw = sentinel1.select("VV").min().clip(region)
-        sar_smooth = sar_raw.focal_median(50, "circle", "meters")
-        puddle_mask = sar_smooth.lt(-18).rename("standing_water")
+        sar_raw = ee.Image(
+            ee.Algorithms.If(
+                sentinel1.size().gt(0),
+                sentinel1.select("VV").min().rename("sar_vv_raw").clip(region),
+                ee.Image.constant(-25).rename("sar_vv_raw").clip(region),
+            )
+        )
+        sar_vv = sar_raw.focal_median(50, "circle", "meters").rename("sar_vv")
+        puddle_mask = sar_vv.lt(-18).rename("standing_water")
 
         texture = ndbi.reduceNeighborhood(
             reducer=ee.Reducer.stdDev(), kernel=ee.Kernel.square(radius=3)
         ).rename("urban_texture")
 
         projection = s2.select("B2").projection()
-        bio_stack = ndbi.addBands(
+        bio_stack = ee.Image.cat(
             [
-                ndvi,
+                ndbi.reproject(crs=projection, scale=10),
+                ndvi.reproject(crs=projection, scale=10),
+                ndwi.reproject(crs=projection, scale=10),
                 thermal.reproject(crs=projection, scale=10),
                 rain.reproject(crs=projection, scale=10),
                 smap.reproject(crs=projection, scale=10),
+                sar_raw.reproject(crs=projection, scale=10),
+                sar_vv.reproject(crs=projection, scale=10),
                 puddle_mask.reproject(crs=projection, scale=10),
                 texture.reproject(crs=projection, scale=10),
             ]
@@ -222,6 +250,7 @@ class AedesEngine:
         roi: Any,
         negative_points: Any | None = None,
         allow_outside_training_points: bool = True,
+        prediction_stack: Any | None = None,
     ):
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
@@ -233,12 +262,17 @@ class AedesEngine:
             else positive_points.merge(negative_points)
         )
         points_geom = ee.FeatureCollection(all_points).geometry().bounds()
-        training_region = roi_geom
-        if allow_outside_training_points:
-            training_region = roi_geom.union(points_geom, 1)
+        training_region = (
+            points_geom
+            if allow_outside_training_points
+            else roi_geom.intersection(points_geom, 1)
+        )
 
         bio_stack = bio_stack.clip(training_region)
         training_stack = bio_stack.unmask()
+        prediction_stack = (
+            training_stack if prediction_stack is None else prediction_stack.unmask()
+        )
 
         valid_points = positive_points.filter(ee.Filter.bounds(training_region))
         if valid_points.size().getInfo() == 0:
@@ -282,15 +316,184 @@ class AedesEngine:
             features=samples, classProperty="presence", inputProperties=bands
         )
         classifier = classifier.setOutputMode("PROBABILITY")
-        risk_map = training_stack.classify(classifier).clip(roi_geom)
+        risk_map = prediction_stack.classify(classifier).clip(roi_geom)
         return risk_map.select("classification")
+
+    def train_classifier(
+        self,
+        training_stack: Any,
+        positive_points: Any,
+        negative_points: Any | None = None,
+    ):
+        """Train an RF classifier from a training stack sampled at seed points."""
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        all_points = (
+            positive_points
+            if negative_points is None
+            else positive_points.merge(negative_points)
+        )
+        training_region = ee.FeatureCollection(all_points).geometry().bounds()
+        training_stack = training_stack.clip(training_region).unmask()
+
+        valid_points = positive_points.filter(ee.Filter.bounds(training_region))
+        if valid_points.size().getInfo() == 0:
+            raise ValueError("No training points found inside the training region.")
+
+        background_negatives = training_stack.sample(
+            region=training_region,
+            numPixels=500,
+            scale=10,
+            geometries=True,
+            tileScale=4,
+        ).map(lambda f: f.set("presence", 0))
+        labeled_positives = valid_points.map(lambda f: f.set("presence", 1))
+
+        bands = training_stack.bandNames()
+        positive_samples = training_stack.sampleRegions(
+            collection=labeled_positives,
+            properties=["presence"],
+            scale=10,
+            geometries=True,
+            tileScale=4,
+        ).filter(ee.Filter.notNull(bands))
+
+        if positive_samples.size().getInfo() == 0:
+            raise ValueError("No valid training data after sampling.")
+
+        labeled_negatives = ee.FeatureCollection([])
+        if negative_points is not None:
+            valid_negatives = negative_points.filter(ee.Filter.bounds(training_region))
+            labeled_negatives = valid_negatives.map(lambda f: f.set("presence", 0))
+            labeled_negatives = training_stack.sampleRegions(
+                collection=labeled_negatives,
+                properties=["presence"],
+                scale=10,
+                geometries=True,
+                tileScale=4,
+            ).filter(ee.Filter.notNull(bands))
+
+        samples = positive_samples.merge(background_negatives).merge(labeled_negatives)
+        classifier = ee.Classifier.smileRandomForest(numberOfTrees=150).train(
+            features=samples, classProperty="presence", inputProperties=bands
+        )
+        return classifier.setOutputMode("PROBABILITY")
+
+    def build_threshold_risk_map(self, feature_stack: Any, roi: Any):
+        """Build a deterministic 0-100 risk map for low-data regions."""
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        roi_geom = self.roi_to_geometry(roi)
+        urban = feature_stack.select("urban_density")
+        temp = feature_stack.select("temp_c")
+        risk_mask = urban.gt(0.6).And(temp.gt(25))
+        urban_component = urban.add(1).divide(2).clamp(0, 1)
+        temp_component = temp.subtract(15).divide(20).clamp(0, 1)
+        risk_score = (
+            urban_component.add(temp_component)
+            .divide(2)
+            .multiply(100)
+            .rename("classification")
+        )
+        return risk_score.updateMask(risk_mask).clip(roi_geom)
+
+    def sample_classified_points_tiled(
+        self,
+        feature_stack: Any,
+        classifier: Any,
+        bbox: list[float],
+        scale: int = 10,
+        max_points_per_tile: int = 75,
+        grid_size: int = 4,
+    ) -> list[dict]:
+        """Sample feature points by tile and classify the sampled points."""
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        west, south, east, north = [float(value) for value in bbox]
+        lon_step = (east - west) / grid_size
+        lat_step = (north - south) / grid_size
+        feature_stack = feature_stack.unmask()
+
+        results: list[dict] = []
+        seen: set[tuple[float, float]] = set()
+        for x_idx in range(grid_size):
+            for y_idx in range(grid_size):
+                tile_west = west + (lon_step * x_idx)
+                tile_east = east if x_idx == grid_size - 1 else tile_west + lon_step
+                tile_south = south + (lat_step * y_idx)
+                tile_north = north if y_idx == grid_size - 1 else tile_south + lat_step
+                tile_geom = ee.Geometry.Rectangle(
+                    [tile_west, tile_south, tile_east, tile_north]
+                )
+
+                samples = feature_stack.sample(
+                    region=tile_geom,
+                    scale=scale,
+                    numPixels=max_points_per_tile,
+                    geometries=True,
+                    tileScale=16,
+                )
+                classified = samples.classify(classifier)
+                info = classified.getInfo()
+                for feat in info.get("features", []):
+                    coords = feat["geometry"]["coordinates"]
+                    key = (round(float(coords[0]), 7), round(float(coords[1]), 7))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    score = feat["properties"].get("classification")
+                    if score is None:
+                        continue
+                    results.append({
+                        "longitude": float(coords[0]),
+                        "latitude": float(coords[1]),
+                        "score": float(score),
+                    })
+
+        return results
+
+    def normalize_risk_map(
+        self,
+        risk_map: Any,
+        roi: Any,
+        scale: int = 10,
+    ):
+        """Min-max normalize a probability map within the target region to 0-100."""
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        roi_geom = self.roi_to_geometry(roi)
+        risk_map = risk_map.rename("classification").clip(roi_geom)
+        stats = risk_map.reduceRegion(
+            reducer=ee.Reducer.minMax(),
+            geometry=roi_geom,
+            scale=scale,
+            maxPixels=1e13,
+            bestEffort=True,
+            tileScale=4,
+        )
+        min_score = ee.Number(stats.get("classification_min"))
+        max_score = ee.Number(stats.get("classification_max"))
+        score_range = max_score.subtract(min_score)
+
+        normalized = ee.Image(
+            ee.Algorithms.If(
+                score_range.gt(0),
+                risk_map.subtract(min_score).divide(score_range).multiply(100),
+                risk_map.multiply(0),
+            )
+        )
+        return normalized.rename("classification").clip(roi_geom)
 
     def extract_high_risk_points(
         self,
         risk_map: Any,
         roi: Any,
         threshold: float = 0.5,
-        scale: int = 30,
+        scale: int = 10,
         max_points: int = 5000,
     ) -> list[dict]:
         """Threshold the probability map and return centroids of high-risk pixels
@@ -319,4 +522,111 @@ class AedesEngine:
                 "latitude": coords[1],
                 "score": float(score),
             })
+        return results
+
+    def extract_high_risk_points_tiled(
+        self,
+        risk_map: Any,
+        bbox: list[float],
+        threshold: float = 0.5,
+        scale: int = 10,
+        max_points_per_tile: int = 200,
+        grid_size: int = 4,
+    ) -> list[dict]:
+        """Extract high-risk points by sampling smaller bbox tiles separately."""
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        west, south, east, north = [float(value) for value in bbox]
+        lon_step = (east - west) / grid_size
+        lat_step = (north - south) / grid_size
+        high_risk = risk_map.gte(threshold).selfMask()
+
+        results: list[dict] = []
+        seen: set[tuple[float, float]] = set()
+        for x_idx in range(grid_size):
+            for y_idx in range(grid_size):
+                tile_west = west + (lon_step * x_idx)
+                tile_east = east if x_idx == grid_size - 1 else tile_west + lon_step
+                tile_south = south + (lat_step * y_idx)
+                tile_north = north if y_idx == grid_size - 1 else tile_south + lat_step
+                tile_geom = ee.Geometry.Rectangle(
+                    [tile_west, tile_south, tile_east, tile_north]
+                )
+
+                points = high_risk.sample(
+                    region=tile_geom,
+                    scale=scale,
+                    numPixels=max_points_per_tile,
+                    geometries=True,
+                    tileScale=8,
+                )
+                info = points.getInfo()
+                for feat in info.get("features", []):
+                    coords = feat["geometry"]["coordinates"]
+                    key = (round(float(coords[0]), 7), round(float(coords[1]), 7))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    score = feat["properties"].get("classification", threshold)
+                    results.append({
+                        "longitude": float(coords[0]),
+                        "latitude": float(coords[1]),
+                        "score": float(score),
+                    })
+
+        return results
+
+    def sample_risk_points_tiled(
+        self,
+        risk_map: Any,
+        bbox: list[float],
+        scale: int = 10,
+        max_points_per_tile: int = 75,
+        grid_size: int = 4,
+    ) -> list[dict]:
+        """Sample classified RF scores from smaller bbox tiles without raster thresholding."""
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        west, south, east, north = [float(value) for value in bbox]
+        lon_step = (east - west) / grid_size
+        lat_step = (north - south) / grid_size
+        score_map = risk_map.rename("classification")
+
+        results: list[dict] = []
+        seen: set[tuple[float, float]] = set()
+        for x_idx in range(grid_size):
+            for y_idx in range(grid_size):
+                tile_west = west + (lon_step * x_idx)
+                tile_east = east if x_idx == grid_size - 1 else tile_west + lon_step
+                tile_south = south + (lat_step * y_idx)
+                tile_north = north if y_idx == grid_size - 1 else tile_south + lat_step
+                tile_geom = ee.Geometry.Rectangle(
+                    [tile_west, tile_south, tile_east, tile_north]
+                )
+
+                points = score_map.sample(
+                    region=tile_geom,
+                    scale=scale,
+                    numPixels=max_points_per_tile,
+                    geometries=True,
+                    tileScale=16,
+                )
+                info = points.getInfo()
+                for feat in info.get("features", []):
+                    coords = feat["geometry"]["coordinates"]
+                    key = (round(float(coords[0]), 7), round(float(coords[1]), 7))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    score = feat["properties"].get("classification")
+                    if score is None:
+                        continue
+                    results.append({
+                        "longitude": float(coords[0]),
+                        "latitude": float(coords[1]),
+                        "score": float(score),
+                    })
+
         return results

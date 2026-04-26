@@ -35,9 +35,13 @@ interface ApiTargetCollection {
   features: ApiTargetFeature[];
 }
 
+function toProbabilityPercent(score: number): number {
+  return Math.round(score <= 1 ? score * 100 : score);
+}
+
 function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
   const p = f.properties;
-  const score = Math.round(p.priority_score * 100);
+  const score = toProbabilityPercent(p.priority_score);
   const statusMap: Record<string, Habitat['status']> = {
     pending: 'pending',
     treated: 'treated',

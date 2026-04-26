@@ -63,7 +63,7 @@ def trigger_pipeline(db: Session = Depends(get_db)):
                 "score": score,
             }
             for seed, score in zip(seeds, scores, strict=False)
-            if score >= 0.5
+            if score >= 50
         ]
         model_used = "random_forest"
     else:
@@ -78,7 +78,7 @@ def trigger_pipeline(db: Session = Depends(get_db)):
             if is_high
         ]
 
-    clusters = cluster_high_risk(high_risk_points, eps=0.001, min_samples=3)
+    clusters = cluster_high_risk(high_risk_points, radius_meters=300, min_samples=3)
 
     targets: list[Target] = []
     for cluster in clusters:
@@ -128,22 +128,9 @@ def trigger_gee_pipeline(
         )
 
     seeds = db.query(Seed).all()
-    if not seeds:
-        raise HTTPException(
-            status_code=422, detail="No training seeds in database. Upload seeds first."
-        )
-
-    if len(seeds) < 50:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Not enough training data for Random Forest ({len(seeds)} seeds). "
-                   "Need at least 50. Use the SAM deterministic model instead.",
-        )
-
+    seed_count = len(seeds)
     pos_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 1]
     neg_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 0]
-    if not pos_coords:
-        raise HTTPException(status_code=422, detail="No positive-label seeds found.")
 
     default_start_date = "2024-01-01"
     default_end_date = "2024-03-01"
@@ -181,38 +168,98 @@ def trigger_gee_pipeline(
         roi_bounds = engine.roi_to_geometry(roi).getInfo()
         print(f"GEE ROI bounds: {roi_bounds}")
 
-        positive_fc = engine.build_feature_collection(pos_coords)
-        negative_fc = engine.build_feature_collection(neg_coords) if neg_coords else None
-
-        bio_stack = engine.get_bio_stack(
+        target_stack = engine.get_bio_stack(
             roi, start_date=start_date, end_date=end_date, analysis_region=roi
         )
-        risk_map = engine.train_and_predict(
-            bio_stack, positive_fc, roi, negative_points=negative_fc
-        )
-        high_risk_points = engine.extract_high_risk_points(
-            risk_map, roi, threshold=0.35, scale=30, max_points=5000
-        )
+        if seed_count > 50:
+            if not pos_coords:
+                raise HTTPException(
+                    status_code=422, detail="No positive-label seeds found."
+                )
+            positive_fc = engine.build_feature_collection(pos_coords)
+            negative_fc = engine.build_feature_collection(neg_coords) if neg_coords else None
+            training_points = (
+                positive_fc if negative_fc is None else positive_fc.merge(negative_fc)
+            )
+            training_region = engine.bounds_from_points(training_points)
+            training_stack = engine.get_bio_stack(
+                training_region,
+                start_date=start_date,
+                end_date=end_date,
+                analysis_region=training_region,
+            )
+            model_used = "gee_random_forest"
+            if region.bbox:
+                classifier = engine.train_classifier(
+                    training_stack,
+                    positive_fc,
+                    negative_points=negative_fc,
+                )
+                sampled_points = engine.sample_classified_points_tiled(
+                    target_stack,
+                    classifier,
+                    bbox=list(region.bbox),
+                    scale=10,
+                    max_points_per_tile=50,
+                    grid_size=2,
+                )
+                scores = [point["score"] for point in sampled_points]
+                min_score = min(scores) if scores else 0.0
+                max_score = max(scores) if scores else 0.0
+                score_range = max_score - min_score
+                high_risk_points = []
+                for point in sampled_points:
+                    normalized_score = (
+                        ((point["score"] - min_score) / score_range) * 100
+                        if score_range > 0
+                        else 0.0
+                    )
+                    if normalized_score >= 35:
+                        high_risk_points.append({
+                            **point,
+                            "raw_score": point["score"],
+                            "score": normalized_score,
+                        })
+            else:
+                risk_map = engine.train_and_predict(
+                    training_stack,
+                    positive_fc,
+                    roi,
+                    negative_points=negative_fc,
+                    prediction_stack=target_stack,
+                )
+                normalized_risk_map = engine.normalize_risk_map(risk_map, roi, scale=10)
+                high_risk_points = engine.extract_high_risk_points(
+                    normalized_risk_map, roi, threshold=35, scale=10, max_points=5000
+                )
+        else:
+            model_used = "gee_threshold"
+            threshold_risk_map = engine.build_threshold_risk_map(target_stack, roi)
+            high_risk_points = engine.extract_high_risk_points(
+                threshold_risk_map, roi, threshold=50, scale=10, max_points=5000
+            )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
-        logger.exception("GEE RF pipeline failed: %s", exc)
+        logger.exception("GEE pipeline failed: %s", exc)
         raise HTTPException(
             status_code=503,
             detail=f"Earth Engine processing failed: {exc}",
         ) from exc
 
-    clusters = cluster_high_risk(high_risk_points, eps=0.001, min_samples=3)
+    clusters = cluster_high_risk(high_risk_points, radius_meters=300, min_samples=3)
 
     run = PipelineRun(
-        model_used="gee_random_forest",
-        seed_count=len(pos_coords) + len(neg_coords),
+        model_used=model_used,
+        seed_count=seed_count,
         targets_generated=len(clusters),
         status="success",
         notes=(
-            f"GEE pipeline ({region.country}"
+            f"GEE {model_used} pipeline ({region.country}"
             f"{', ' + region.state if region.state else ''}"
             f"{', ' + region.district if region.district else ''}): "
             f"{len(high_risk_points)} high-risk pixels → {len(clusters)} targets"
@@ -313,7 +360,8 @@ def trigger_gee_pipeline(
     job_id = str(uuid4())
     GEE_JOBS[job_id] = {
         "status": "completed",
-        "points": len(pos_coords) + len(neg_coords),
+        "model": model_used,
+        "points": seed_count,
         "high_risk_pixels": len(high_risk_points),
         "targets_generated": len(targets),
         "run_id": str(run.id),
@@ -323,7 +371,8 @@ def trigger_gee_pipeline(
     return {
         "status": "completed",
         "run_id": str(run.id),
-        "seed_count": len(pos_coords) + len(neg_coords),
+        "model_used": model_used,
+        "seed_count": seed_count,
         "high_risk_pixels": len(high_risk_points),
         "targets_generated": len(targets),
         "job_id": job_id,
@@ -412,11 +461,17 @@ def trigger_sam_pipeline(
     # ── Run SAM detection ─────────────────────────────────────────────────────
     try:
         engine = AedesEngine(GEE_PROJECT_ID)  # noqa: F841 — initialises ee
+        is_florida = (
+            (region.state or "").lower() == "florida"
+            or (region.district or "").lower() == "florida"
+        )
         high_risk_points = run_sam_detection(
             bbox=list(bbox),
             reference_polygons=ref_polygons,
-            similarity_threshold=0.75,
-            max_points=1000,
+            similarity_threshold=0.50 if is_florida else 0.75,
+            max_points=10000 if is_florida else 1000,
+            scale=10,
+            exclude_permanent_water=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -429,7 +484,7 @@ def trigger_sam_pipeline(
             detail=f"SAM pipeline failed: {exc}",
         ) from exc
 
-    clusters = cluster_high_risk(high_risk_points, eps=0.00225, min_samples=1)
+    clusters = cluster_high_risk(high_risk_points, radius_meters=300, min_samples=1)
 
     # ── Persist run ───────────────────────────────────────────────────────────
     run = PipelineRun(

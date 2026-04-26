@@ -10,7 +10,7 @@ class RandomForestEngine:
     def __init__(
         self,
         feature_columns: list[str],
-        n_estimators: int = 100,
+        n_estimators: int = 150,
         random_state: int = 42,
     ) -> None:
         self.feature_columns = feature_columns

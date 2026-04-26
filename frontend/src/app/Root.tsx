@@ -29,7 +29,7 @@ export default function Root() {
       // Define role access rules
       const accessRules: Record<string, string[]> = {
         field_worker: ['/map'],
-        admin: ['/dashboard', '/dashboard/training-data', '/pipeline', '/map'],
+        admin: ['/dashboard', '/dashboard/training-data', '/admin/data-quality', '/pipeline', '/map'],
         pipeline_operator: ['/pipeline', '/map'],
       };
       

@@ -6,15 +6,23 @@ from typing import Any
 import numpy as np
 from sklearn.cluster import DBSCAN
 
+EARTH_RADIUS_METERS = 6_371_000
+
 
 def cluster_high_risk(
-    points: list[dict[str, Any]], eps: float = 0.001, min_samples: int = 3
+    points: list[dict[str, Any]], radius_meters: float = 300, min_samples: int = 3
 ) -> list[dict[str, Any]]:
     if len(points) < min_samples:
         return []
 
-    coords = np.array([[p["longitude"], p["latitude"]] for p in points])
-    clustering = DBSCAN(eps=eps, min_samples=min_samples).fit(coords)
+    coords = np.radians(
+        np.array([[p["latitude"], p["longitude"]] for p in points], dtype=float)
+    )
+    clustering = DBSCAN(
+        eps=radius_meters / EARTH_RADIUS_METERS,
+        min_samples=min_samples,
+        metric="haversine",
+    ).fit(coords)
     labels = clustering.labels_
 
     clusters: dict[int, list[dict[str, Any]]] = defaultdict(list)
