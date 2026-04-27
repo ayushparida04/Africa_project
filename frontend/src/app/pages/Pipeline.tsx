@@ -50,7 +50,7 @@ export default function Pipeline() {
     return ((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360;
   }
 
-  async function loadStreetView(lat: number, lng: number) {
+  const loadStreetView = useCallback(async (lat: number, lng: number) => {
     if (!MAPS_KEY) return;
     setSvState('loading');
     setSvImageUrl(null);
@@ -76,7 +76,7 @@ export default function Pipeline() {
     } catch {
       setSvState('no_coverage');
     }
-  }
+  }, [MAPS_KEY]);
 
   const mapRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
@@ -90,6 +90,10 @@ export default function Pipeline() {
       .then((items) => setRunHistory([...items].reverse()))
       .catch(() => { });
   }, []);
+
+  useEffect(() => {
+    setTimeout(() => mapRef.current?.invalidateSize(), 150);
+  }, [streetViewPoint]);
 
   useEffect(() => {
     refreshRunHistory();
@@ -164,6 +168,7 @@ export default function Pipeline() {
         opacity: 0.9,
         fillOpacity: 0.02,
         dashArray: '6 6',
+        interactive: false,
       },
     ).addTo(mapRef.current);
   }, []);
@@ -189,7 +194,7 @@ export default function Pipeline() {
     if (!markersLayerRef.current) return;
     markersLayerRef.current.clearLayers();
 
-    features.forEach((f) => {
+    features.forEach((f, i) => {
       const [lng, lat] = f.geometry.coordinates;
       const score = f.properties.priority_score;
       const pct = Math.round(score <= 1 ? score * 100 : score);
@@ -209,9 +214,9 @@ export default function Pipeline() {
           <div>Lat: ${(lat ?? 0).toFixed(6)}</div>
           <div>Lng: ${(lng ?? 0).toFixed(6)}</div>
           <div style="margin-top:4px;color:#888">${f.properties.cluster_id !== null
-          ? `Cluster ${f.properties.cluster_id}`
-          : 'High-risk detection'
-        }</div>
+            ? `Cluster ${f.properties.cluster_id}`
+            : 'High-risk detection'
+          }</div>
         </div>`,
         { maxWidth: 200 },
       );
@@ -219,11 +224,13 @@ export default function Pipeline() {
       marker.on('click', () => {
         mapRef.current?.flyTo([lat, lng], 16, { animate: true, duration: 0.8 });
         marker.openPopup();
+        setStreetViewPoint({ lat, lng, index: i });
+        loadStreetView(lat, lng);
       });
 
       markersLayerRef.current!.addLayer(marker);
     });
-  }, []);
+  }, [loadStreetView]);
 
   const handleRegionChange = useCallback((region: SelectedRegion) => {
     setSelectedRegion(region);
@@ -441,10 +448,73 @@ export default function Pipeline() {
             </div>
           </CardHeader>
           <CardContent>
-            <div
-              ref={mapContainerRef}
-              className="w-full h-[500px] rounded-lg overflow-hidden border border-[#30363D]"
-            />
+            <div className="flex gap-3 items-start">
+              <div
+                ref={mapContainerRef}
+                className="flex-1 rounded-lg overflow-hidden border border-[#30363D]"
+                style={{ height: '500px' }}
+              />
+
+              {/* Side panel — slides in when a dot is clicked */}
+              {streetViewPoint && (
+                <div className="w-64 flex-shrink-0 rounded-lg border border-[#30363D] bg-[#0D1117] overflow-hidden flex flex-col" style={{ height: '500px' }}>
+                  <div className="flex items-center justify-between px-3 py-2 border-b border-[#30363D]">
+                    <span className="text-xs font-semibold text-[#E6EDF3]">Site #{streetViewPoint.index + 1}</span>
+                    <button onClick={() => { setStreetViewPoint(null); setSvState('idle'); }} className="text-[#8B949E] hover:text-[#E6EDF3]">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="relative flex items-center justify-center bg-[#0D1117]" style={{ height: '190px' }}>
+                    {svState === 'loading' && (
+                      <div className="flex flex-col items-center gap-2 text-[#8B949E]">
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span className="text-xs">Finding Street View...</span>
+                      </div>
+                    )}
+                    {svState === 'no_coverage' && (
+                      <span className="text-xs text-[#8B949E] px-4 text-center">No Street View within 1 km.</span>
+                    )}
+                    {svState === 'ready' && svImageUrl && (
+                      <img src={svImageUrl} alt={`Street View site ${streetViewPoint.index + 1}`} className="w-full h-full object-cover" />
+                    )}
+                  </div>
+
+                  <div className="flex-1 px-3 py-3 space-y-2 overflow-auto text-xs">
+                    <div>
+                      <div className="text-[#8B949E]">Latitude</div>
+                      <div className="font-mono text-[#E6EDF3]">{streetViewPoint.lat.toFixed(6)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[#8B949E]">Longitude</div>
+                      <div className="font-mono text-[#E6EDF3]">{streetViewPoint.lng.toFixed(6)}</div>
+                    </div>
+                    {lastResult && (() => {
+                      const f = lastResult.high_risk_geojson.features[streetViewPoint.index];
+                      const pct = f ? Math.round((s => s <= 1 ? s * 100 : s)(f.properties.priority_score)) : null;
+                      return (
+                        <>
+                          <div>
+                            <div className="text-[#8B949E]">Score</div>
+                            <div className={`font-semibold ${pct != null && pct >= 75 ? 'text-[#F85149]' : 'text-[#D29922]'}`}>{pct != null ? `${pct}%` : '—'}</div>
+                          </div>
+                          <div>
+                            <div className="text-[#8B949E]">Cluster</div>
+                            <div className="font-mono text-[#E6EDF3]">{f?.properties.cluster_id != null ? `#${f.properties.cluster_id}` : '—'}</div>
+                          </div>
+                        </>
+                      );
+                    })()}
+                    {googleMapsUrl && (
+                      <a href={googleMapsUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-[#58A6FF] hover:underline pt-1">
+                        Open in Google Maps <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {selectedRegion && (
               <div className="mt-3 text-sm text-[#8B949E]">
                 Viewing: <span className="text-[#E6EDF3]">
@@ -658,6 +728,7 @@ export default function Pipeline() {
                               setStreetViewPoint(null);
                               setSvState('idle');
                             } else {
+                              mapRef.current?.flyTo([lat, lng], 16, { animate: true, duration: 0.8 });
                               setStreetViewPoint({ lat, lng, index: i });
                               loadStreetView(lat, lng);
                             }
