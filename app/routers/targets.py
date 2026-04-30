@@ -2,6 +2,7 @@ import csv
 import io
 import json
 from collections import defaultdict
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -38,6 +39,8 @@ def list_targets(
                     "priority_score": target.priority_score,
                     "status": target.status,
                     "cluster_id": target.cluster_id,
+                    "notes": target.notes,
+                    "proof_photo": target.proof_photo,
                     "created_at": target.created_at.isoformat(),
                     "updated_at": target.updated_at.isoformat(),
                 },
@@ -115,6 +118,14 @@ def list_prediction_point_runs(db: Session = Depends(get_db)):
         .all()
     )
 
+    def _decode_metrics(raw: str | None) -> Any:
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+
     return [
         {
             "run_id": str(run.id),
@@ -124,6 +135,7 @@ def list_prediction_point_runs(db: Session = Depends(get_db)):
             "seed_count": run.seed_count,
             "targets_generated": run.targets_generated,
             "notes": run.notes,
+            "metrics": _decode_metrics(run.metrics),
             "raw_prediction_count": run_counts[str(run.id)]["raw_prediction"],
             "cluster_target_count": run_counts[str(run.id)]["cluster_target"],
         }
@@ -140,7 +152,13 @@ def update_target_status(
     if not target:
         raise HTTPException(status_code=404, detail="Target not found")
 
-    target.status = payload.status
+    updates = payload.model_dump(exclude_unset=True)
+    if not updates:
+        raise HTTPException(status_code=422, detail="No fields provided to update.")
+
+    for field, value in updates.items():
+        setattr(target, field, value)
+
     db.commit()
     db.refresh(target)
     return target
@@ -164,6 +182,7 @@ def export_targets(
                         "priority_score": target.priority_score,
                         "status": target.status,
                         "cluster_id": target.cluster_id,
+                        "notes": target.notes,
                     },
                     "geometry": {
                         "type": "Point",
@@ -187,6 +206,7 @@ def export_targets(
             "priority_score",
             "status",
             "cluster_id",
+            "notes",
             "created_at",
             "updated_at",
         ],
@@ -201,6 +221,7 @@ def export_targets(
                 "priority_score": target.priority_score,
                 "status": target.status,
                 "cluster_id": target.cluster_id,
+                "notes": (target.notes or ""),
                 "created_at": target.created_at.isoformat(),
                 "updated_at": target.updated_at.isoformat(),
             }

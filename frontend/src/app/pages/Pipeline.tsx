@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Play, Clock, CheckCircle, XCircle, Loader2, X, ExternalLink } from 'lucide-react';
+import { Play, Clock, CheckCircle, XCircle, Loader2, X, ExternalLink, Timer } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import Navbar from '../components/Navbar';
@@ -13,30 +13,66 @@ import {
   triggerPipeline,
   triggerGEEPipeline,
   triggerSAMPipeline,
-  fetchPipelineRunHistory,
+  fetchAdminStats,
   type GEEPipelineResult,
   type GEETargetFeature,
+  type PipelineMetrics,
   type PipelineRunHistoryItem,
 } from '../../lib/api';
+import { notifyHabitatsChanged } from '../../lib/habitatSync';
+import { readLastPipelineRegion, writeLastPipelineRegion } from '../../lib/lastPipelineRegion';
 import '../../styles/leaflet.css';
+
+/** GEE low-data path uses internal id `gee_threshold`; same rule-stack as local deterministic. */
+function displayPipelineModel(modelUsed: string | undefined | null): string {
+  if (!modelUsed) return '—';
+  if (modelUsed === 'gee_threshold') return 'deterministic';
+  if (modelUsed === 'sam_deterministic') return 'SAM';
+  if (modelUsed === 'gee_random_forest') return 'GEE RF';
+  return modelUsed;
+}
+
+/** Exact pattern to add under API key → HTTP referrers (must match the URL in the address bar, including LAN IP when using --host 0.0.0.0). */
+function streetViewReferrerAllowlistEntry(): string {
+  if (typeof window === 'undefined') return 'http://localhost:5173/*';
+  return `${window.location.origin}/*`;
+}
+
+function pipelineModelBadgeClass(modelUsed: string | undefined | null): string {
+  if (modelUsed === 'sam_deterministic') return 'bg-[#A371F7]/20 text-[#A371F7]';
+  if (modelUsed === 'gee_random_forest') return 'bg-[#58A6FF]/20 text-[#58A6FF]';
+  if (modelUsed === 'gee_threshold' || modelUsed === 'deterministic') {
+    return 'bg-[#8B949E]/20 text-[#8B949E]';
+  }
+  if (modelUsed === 'random_forest') return 'bg-[#3FB950]/20 text-[#3FB950]';
+  return 'bg-[#8B949E]/20 text-[#8B949E]';
+}
 
 export default function Pipeline() {
   const [runs, setRuns] = useState<PipelineRun[]>(mockPipelineRuns);
   const [isRunning, setIsRunning] = useState(false);
   const [currentStep, setCurrentStep] = useState<'ingest' | 'predict' | 'cluster' | null>(null);
   const [nextRunCountdown, setNextRunCountdown] = useState('');
+  /** Demo: simulated cron — counts down then runs the same flow as "Run Analysis". */
+  const [demoDurationSec, setDemoDurationSec] = useState(30);
+  const [demoRemainingSec, setDemoRemainingSec] = useState<number | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+
+  const handleRunNowRef = useRef<() => Promise<void>>(async () => {});
 
   const [selectedRegion, setSelectedRegion] = useState<SelectedRegion | null>(null);
   const [lastResult, setLastResult] = useState<GEEPipelineResult | null>(null);
   const [runHistory, setRunHistory] = useState<PipelineRunHistoryItem[]>([]);
+  /** Enabled training seeds from `/admin/stats` (same pool as Training Data / pipeline). */
+  const [trainingSeedsEnabled, setTrainingSeedsEnabled] = useState<number | null>(null);
 
   const [streetViewPoint, setStreetViewPoint] = useState<{ lat: number; lng: number; index: number } | null>(null);
-  const [svState, setSvState] = useState<'idle' | 'loading' | 'ready' | 'no_coverage'>('idle');
+  const [svState, setSvState] = useState<'idle' | 'loading' | 'ready' | 'no_coverage' | 'error'>('idle');
   const [svImageUrl, setSvImageUrl] = useState<string | null>(null);
   const [svPanoLoc, setSvPanoLoc] = useState<{ lat: number; lng: number } | null>(null);
+  const [svErrorMessage, setSvErrorMessage] = useState<string | null>(null);
 
-  const MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+  const MAPS_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || undefined;
 
   const googleMapsUrl = useMemo(() => {
     if (!streetViewPoint) return null;
@@ -55,26 +91,61 @@ export default function Pipeline() {
     setSvState('loading');
     setSvImageUrl(null);
     setSvPanoLoc(null);
+    setSvErrorMessage(null);
     try {
-      // Step 1: find nearest panorama within 1 km (metadata call is free)
       const metaRes = await fetch(
-        `https://maps.googleapis.com/maps/api/streetview/metadata?location=${lat},${lng}&radius=1000&source=outdoor&key=${MAPS_KEY}`
+        `https://maps.googleapis.com/maps/api/streetview/metadata?location=${lat},${lng}&radius=1000&source=outdoor&key=${MAPS_KEY}`,
       );
-      const meta = await metaRes.json();
-      if (meta.status !== 'OK') {
-        setSvState('no_coverage');
+      let meta: Record<string, unknown> = {};
+      try {
+        meta = (await metaRes.json()) as Record<string, unknown>;
+      } catch {
+        meta = {};
+      }
+      if (!metaRes.ok) {
+        setSvErrorMessage(
+          typeof meta.error_message === 'string'
+            ? meta.error_message
+            : `Street View metadata HTTP ${metaRes.status}`,
+        );
+        setSvState('error');
         return;
       }
-      const panoLat: number = meta.location.lat;
-      const panoLng: number = meta.location.lng;
+      if (meta.status !== 'OK') {
+        const errMsg =
+          typeof meta.error_message === 'string'
+            ? meta.error_message
+            : `Street View: ${String(meta.status ?? 'UNKNOWN')}`;
+        if (meta.status === 'ZERO_RESULTS') {
+          setSvState('no_coverage');
+          setSvErrorMessage(null);
+          return;
+        }
+        setSvErrorMessage(errMsg);
+        setSvState('error');
+        return;
+      }
+      const panoLat: number = (meta.location as { lat: number }).lat;
+      const panoLng: number = (meta.location as { lng: number }).lng;
+      if (typeof panoLat !== 'number' || typeof panoLng !== 'number' || Number.isNaN(panoLat) || Number.isNaN(panoLng)) {
+        setSvErrorMessage('Street View metadata missing valid location.');
+        setSvState('error');
+        return;
+      }
       setSvPanoLoc({ lat: panoLat, lng: panoLng });
-      // Step 2: aim camera from panorama toward the original coordinate
       const heading = calcHeading(panoLat, panoLng, lat, lng);
-      const url = `https://maps.googleapis.com/maps/api/streetview?size=640x400&pano=${meta.pano_id}&heading=${(heading ?? 0).toFixed(1)}&fov=90&pitch=0&key=${MAPS_KEY}`;
+      const panoId = String(meta.pano_id ?? '');
+      if (!panoId) {
+        setSvErrorMessage('Street View metadata missing pano_id.');
+        setSvState('error');
+        return;
+      }
+      const url = `https://maps.googleapis.com/maps/api/streetview?size=640x400&pano=${panoId}&heading=${(heading ?? 0).toFixed(1)}&fov=90&pitch=0&key=${MAPS_KEY}`;
       setSvImageUrl(url);
       setSvState('ready');
     } catch {
-      setSvState('no_coverage');
+      setSvErrorMessage('Could not reach Google Street View (network or CORS).');
+      setSvState('error');
     }
   }
 
@@ -85,9 +156,21 @@ export default function Pipeline() {
 
   const lastRun = runs[0];
 
+  const seedsUsedDisplay = useMemo(() => {
+    if (lastResult != null) return lastResult.seed_count;
+    if (lastRun?.seed_count != null) return lastRun.seed_count;
+    const latestHist = runHistory[0];
+    if (latestHist != null) return latestHist.seed_count;
+    if (trainingSeedsEnabled != null) return trainingSeedsEnabled;
+    return null;
+  }, [lastResult, lastRun, runHistory, trainingSeedsEnabled]);
+
   const refreshRunHistory = useCallback(() => {
-    fetchPipelineRunHistory()
-      .then((items) => setRunHistory([...items].reverse()))
+    fetchAdminStats()
+      .then((stats) => {
+        setRunHistory([...stats.pipeline_runs_history].reverse());
+        setTrainingSeedsEnabled(stats.seeds_enabled_for_model);
+      })
       .catch(() => { });
   }, []);
 
@@ -196,7 +279,7 @@ export default function Pipeline() {
 
       const marker = L.circleMarker([lat, lng], {
         radius: 9,
-        fillColor: pct >= 75 ? '#F85149' : '#D29922',
+        fillColor: pct > 50 ? '#F85149' : '#D29922',
         color: '#FFFFFF',
         weight: 3,
         opacity: 1,
@@ -205,7 +288,7 @@ export default function Pipeline() {
 
       marker.bindPopup(
         `<div style="font-family:monospace;font-size:12px;line-height:1.6">
-          <div style="font-weight:700;margin-bottom:4px">${pct}% similarity score</div>
+          <div style="font-weight:700;margin-bottom:4px">${pct}% risk score</div>
           <div>Lat: ${(lat ?? 0).toFixed(6)}</div>
           <div>Lng: ${(lng ?? 0).toFixed(6)}</div>
           <div style="margin-top:4px;color:#888">${f.properties.cluster_id !== null
@@ -227,6 +310,7 @@ export default function Pipeline() {
 
   const handleRegionChange = useCallback((region: SelectedRegion) => {
     setSelectedRegion(region);
+    writeLastPipelineRegion(region);
     drawRegionBbox(region.bbox);
     fitMapToBbox(region.bbox);
     mapRef.current?.invalidateSize();
@@ -267,12 +351,21 @@ export default function Pipeline() {
       let targetsGenerated = 0;
       let runId = '';
 
-      if (selectedRegion) {
+      const regionForRun = selectedRegion ?? readLastPipelineRegion();
+
+      if (regionForRun) {
+        writeLastPipelineRegion(regionForRun);
+        if (!selectedRegion) {
+          drawRegionBbox(regionForRun.bbox);
+          fitMapToBbox(regionForRun.bbox);
+          mapRef.current?.invalidateSize();
+        }
+
         const regionPayload = {
-          country: selectedRegion.country,
-          state: selectedRegion.state,
-          district: selectedRegion.district,
-          bbox: selectedRegion.bbox,
+          country: regionForRun.country,
+          state: regionForRun.state,
+          district: regionForRun.district,
+          bbox: regionForRun.bbox,
         };
 
         let result: GEEPipelineResult;
@@ -295,13 +388,13 @@ export default function Pipeline() {
 
         if (markersLayerRef.current) markersLayerRef.current.clearLayers();
         renderTargetsOnMap(result.high_risk_geojson.features);
-        if (selectedRegion.bbox) {
-          drawRegionBbox(selectedRegion.bbox);
+        if (regionForRun.bbox) {
+          drawRegionBbox(regionForRun.bbox);
         }
         if (result.high_risk_geojson.features.length > 0) {
           fitMapToFeatures(result.high_risk_geojson.features);
-        } else if (selectedRegion.bbox) {
-          fitMapToBbox(selectedRegion.bbox);
+        } else if (regionForRun.bbox) {
+          fitMapToBbox(regionForRun.bbox);
         }
         mapRef.current?.invalidateSize();
       } else {
@@ -321,6 +414,7 @@ export default function Pipeline() {
       newRun.steps.cluster = 'completed';
       newRun.run_id = runId;
       newRun.tiles = seedCount;
+      newRun.seed_count = seedCount;
       newRun.duration_seconds = Math.round((Date.now() - startTime) / 1000);
       newRun.status = 'completed';
     } catch (err) {
@@ -335,7 +429,29 @@ export default function Pipeline() {
     setIsRunning(false);
     setRuns([{ ...newRun }, ...runs]);
     refreshRunHistory();
+    notifyHabitatsChanged();
   };
+
+  handleRunNowRef.current = handleRunNow;
+
+  useEffect(() => {
+    if (demoRemainingSec === null) return;
+    if (demoRemainingSec <= 0) {
+      setDemoRemainingSec(null);
+      void handleRunNowRef.current();
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setDemoRemainingSec((s) => (s === null ? null : s - 1));
+    }, 1000);
+    return () => clearTimeout(id);
+  }, [demoRemainingSec]);
+
+  useEffect(() => {
+    if (isRunning && demoRemainingSec !== null) {
+      setDemoRemainingSec(null);
+    }
+  }, [isRunning, demoRemainingSec]);
 
   const getStepIcon = (status: PipelineRun['steps']['ingest']) => {
     switch (status) {
@@ -376,6 +492,15 @@ export default function Pipeline() {
   const targetsCount = lastResult?.targets_generated ?? 0;
   const highRiskCount = lastResult?.high_risk_pixels ?? 0;
 
+  const latestMetrics: PipelineMetrics | null | undefined =
+    lastResult?.metrics ?? runHistory.find((r) => r.metrics)?.metrics ?? null;
+  const fmtPercent = (value: number) => `${(value * 100).toFixed(1)}%`;
+
+  const savedRegion = readLastPipelineRegion();
+  const regionForRunButton = selectedRegion ?? savedRegion;
+  const regionLabel = (r: { district?: string; state?: string; country: string } | null) =>
+    r ? (r.district || r.state || r.country) : '';
+
   return (
     <div className="flex flex-col h-screen">
       <Navbar />
@@ -388,7 +513,7 @@ export default function Pipeline() {
               <h1 className="text-2xl font-semibold text-[#E6EDF3]">Pipeline Operations</h1>
               <Button
                 onClick={handleRunNow}
-                disabled={isRunning || !selectedRegion}
+                disabled={isRunning || !regionForRunButton}
                 className="bg-[#58A6FF] hover:bg-[#58A6FF]/90 text-[#0D1117]"
               >
                 {isRunning ? (
@@ -405,8 +530,14 @@ export default function Pipeline() {
               </Button>
             </div>
             <LocationSelector onRegionChange={handleRegionChange} disabled={isRunning} />
-            {!selectedRegion && (
-              <p className="text-xs text-[#8B949E]">Select a region above to enable the analysis run.</p>
+            {!regionForRunButton && (
+              <p className="text-xs text-[#8B949E]">Select a region above to enable analysis and to save it for scheduled-style runs.</p>
+            )}
+            {!selectedRegion && savedRegion && (
+              <p className="text-xs text-[#58A6FF]">
+                No area selected in the dropdowns — Run Analysis and the demo cron will use your last saved region:{' '}
+                <span className="font-medium text-[#E6EDF3]">{regionLabel(savedRegion)}</span>
+              </p>
             )}
             {runError && (
               <div className="rounded-md border border-[#F85149]/30 bg-[#F85149]/10 px-3 py-2 text-sm text-[#FFB4B4]">
@@ -421,20 +552,40 @@ export default function Pipeline() {
           <CardHeader>
             <div className="flex items-center justify-between">
               <CardTitle className="text-[#E6EDF3]">Analysis Map</CardTitle>
-              <div className="flex items-center gap-3">
-                {lastResult?.model_used === 'sam_deterministic' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#A371F7]/20 px-2.5 py-1 text-xs font-medium text-[#A371F7]">
-                    SAM Deterministic Model
-                  </span>
-                )}
-                {lastResult?.model_used === 'gee_random_forest' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#58A6FF]/20 px-2.5 py-1 text-xs font-medium text-[#58A6FF]">
-                    GEE Random Forest
-                  </span>
-                )}
+              <div className="flex flex-col items-end gap-2 text-right">
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {lastResult?.model_used === 'sam_deterministic' && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#A371F7]/20 px-2.5 py-1 text-xs font-medium text-[#A371F7]">
+                      SAM Deterministic Model
+                    </span>
+                  )}
+                  {lastResult?.model_used === 'gee_random_forest' && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#58A6FF]/20 px-2.5 py-1 text-xs font-medium text-[#58A6FF]">
+                      GEE Random Forest
+                    </span>
+                  )}
+                  {(lastResult?.model_used === 'gee_threshold' || lastResult?.model_used === 'deterministic') && (
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#8B949E]/20 px-2.5 py-1 text-xs font-medium text-[#8B949E]"
+                      title="Rule-based score on Earth Engine (same idea as local deterministic when N ≤ 50)"
+                    >
+                      Deterministic
+                    </span>
+                  )}
+                  {lastResult && (
+                    <span className="text-sm text-[#3FB950]">
+                      {lastResult.high_risk_pixels} high-risk points detected
+                    </span>
+                  )}
+                </div>
                 {lastResult && (
-                  <span className="text-sm text-[#3FB950]">
-                    {lastResult.high_risk_pixels} high-risk points detected
+                  <span className="text-xs text-[#8B949E] max-w-md">
+                    This run used{' '}
+                    <span className="text-[#E6EDF3] font-mono">{lastResult.seed_count}</span> enabled training
+                    seeds from the database (Random Forest only when that count is{' '}
+                    <span className="text-[#E6EDF3]">&gt; 50</span>). If you turned points off but still see RF,
+                    you may still have 51+ enabled, or PATCH to{' '}
+                    <span className="font-mono">/api/seeds/&lt;id&gt;</span> may be failing—check the Network tab.
                   </span>
                 )}
               </div>
@@ -445,21 +596,22 @@ export default function Pipeline() {
               ref={mapContainerRef}
               className="w-full h-[500px] rounded-lg overflow-hidden border border-[#30363D]"
             />
-            {selectedRegion && (
+            {regionForRunButton && (
               <div className="mt-3 text-sm text-[#8B949E]">
                 Viewing: <span className="text-[#E6EDF3]">
-                  {selectedRegion.district || selectedRegion.state || selectedRegion.country}
+                  {regionLabel(selectedRegion ?? savedRegion)}
+                  {!selectedRegion && savedRegion ? ' (saved)' : ''}
                 </span>
               </div>
             )}
             <div className="mt-3 flex gap-4 text-sm">
               <div className="flex items-center gap-2">
                 <div className="w-3 h-3 rounded-full bg-[#F85149]" />
-                <span className="text-[#8B949E]">High Risk (&ge;75%)</span>
+                <span className="text-[#8B949E]">High risk (score &gt; 50%)</span>
               </div>
               <div className="flex items-center gap-2">
                 <div className="w-3 h-3 rounded-full bg-[#D29922]" />
-                <span className="text-[#8B949E]">Medium Risk</span>
+                <span className="text-[#8B949E]">50% and below</span>
               </div>
             </div>
           </CardContent>
@@ -502,7 +654,9 @@ export default function Pipeline() {
             <div className="mt-6 grid grid-cols-2 gap-6">
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Seeds Used</div>
-                <div className="text-2xl font-semibold text-[#E6EDF3]">{lastRun.tiles.toLocaleString()}</div>
+                <div className="text-2xl font-semibold text-[#E6EDF3]">
+                  {seedsUsedDisplay != null ? seedsUsedDisplay.toLocaleString() : '—'}
+                </div>
               </div>
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Error Count</div>
@@ -579,6 +733,85 @@ export default function Pipeline() {
           </CardContent>
         </Card>
 
+        {/* Model quality (confusion matrix) */}
+        <Card className="bg-[#161B22] border-[#30363D]">
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-[#E6EDF3]">Model Quality (Confusion Matrix)</CardTitle>
+              {latestMetrics && (
+                <span className="text-xs text-[#8B949E]">
+                  Targets: precision &gt; {fmtPercent(latestMetrics.target_precision)} ·
+                  recall &gt; {fmtPercent(latestMetrics.target_recall)}
+                </span>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent>
+            {latestMetrics ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-4 gap-4">
+                  <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                    <div className="text-xs text-[#8B949E]">True Positives</div>
+                    <div className="text-2xl font-semibold text-[#3FB950]">{latestMetrics.tp}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                    <div className="text-xs text-[#8B949E]">False Positives</div>
+                    <div className="text-2xl font-semibold text-[#F85149]">{latestMetrics.fp}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                    <div className="text-xs text-[#8B949E]">True Negatives</div>
+                    <div className="text-2xl font-semibold text-[#3FB950]">{latestMetrics.tn}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                    <div className="text-xs text-[#8B949E]">False Negatives</div>
+                    <div className="text-2xl font-semibold text-[#F85149]">{latestMetrics.fn}</div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-4">
+                  <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                    <div className="text-xs text-[#8B949E]">Precision</div>
+                    <div className="flex items-baseline gap-2">
+                      <span className={`text-2xl font-semibold ${latestMetrics.meets_target_precision ? 'text-[#3FB950]' : 'text-[#D29922]'}`}>
+                        {fmtPercent(latestMetrics.precision)}
+                      </span>
+                      <span className="text-xs text-[#8B949E]">
+                        {latestMetrics.meets_target_precision ? 'meets target' : 'below target'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                    <div className="text-xs text-[#8B949E]">Recall</div>
+                    <div className="flex items-baseline gap-2">
+                      <span className={`text-2xl font-semibold ${latestMetrics.meets_target_recall ? 'text-[#3FB950]' : 'text-[#D29922]'}`}>
+                        {fmtPercent(latestMetrics.recall)}
+                      </span>
+                      <span className="text-xs text-[#8B949E]">
+                        {latestMetrics.meets_target_recall ? 'meets target' : 'below target'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                    <div className="text-xs text-[#8B949E]">F1 Score</div>
+                    <div className="text-2xl font-semibold text-[#E6EDF3]">
+                      {fmtPercent(latestMetrics.f1)}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-xs text-[#8B949E]">
+                  Evaluated on {latestMetrics.sample_count} labelled seeds
+                  {latestMetrics.folds ? ` via ${latestMetrics.folds}-fold cross validation` : ''}
+                  {' · '}model: <span className="text-[#E6EDF3]">{latestMetrics.model}</span>
+                  {' · '}decision threshold: <span className="text-[#E6EDF3]">{latestMetrics.decision_threshold}</span>
+                </div>
+              </div>
+            ) : (
+              <div className="text-sm text-[#8B949E]">
+                Run a pipeline with at least one positive and one negative seed to compute the confusion matrix.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
         {/* Processing stats */}
         <Card className="bg-[#161B22] border-[#30363D]">
           <CardHeader>
@@ -589,14 +822,14 @@ export default function Pipeline() {
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Seeds Used</div>
                 <div className="text-2xl font-semibold text-[#E6EDF3]">
-                  {(lastResult?.seed_count ?? lastRun.tiles).toLocaleString()}
+                  {seedsUsedDisplay != null ? seedsUsedDisplay.toLocaleString() : '—'}
                 </div>
               </div>
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Region</div>
                 <div className="text-2xl font-semibold text-[#E6EDF3]">
-                  {selectedRegion
-                    ? selectedRegion.district || selectedRegion.state || selectedRegion.country
+                  {regionForRunButton
+                    ? regionLabel(regionForRunButton)
                     : '--'}
                 </div>
               </div>
@@ -625,7 +858,12 @@ export default function Pipeline() {
                     <span className="ml-2 text-[#A371F7]">· SAM model (low data region)</span>
                   )}
                   {MAPS_KEY && (
-                    <span className="ml-2 text-[#8B949E]">· Click a row to preview</span>
+                    <span className="ml-2 text-[#8B949E]">· Click a row to preview Street View</span>
+                  )}
+                  {!MAPS_KEY && (
+                    <span className="ml-2 text-[#D29922]">
+                      · Add VITE_GOOGLE_MAPS_API_KEY to .env and restart <code className="text-xs">npm run dev</code> for Street View
+                    </span>
                   )}
                 </span>
               </div>
@@ -657,6 +895,7 @@ export default function Pipeline() {
                             if (isSelected) {
                               setStreetViewPoint(null);
                               setSvState('idle');
+                              setSvErrorMessage(null);
                             } else {
                               setStreetViewPoint({ lat, lng, index: i });
                               loadStreetView(lat, lng);
@@ -671,7 +910,7 @@ export default function Pipeline() {
                             {(lng ?? 0).toFixed(6)}
                           </TableCell>
                           <TableCell>
-                            <span className={`text-sm font-semibold ${pct >= 75 ? 'text-[#F85149]' : 'text-[#D29922]'}`}>
+                            <span className={`text-sm font-semibold ${pct > 50 ? 'text-[#F85149]' : 'text-[#D29922]'}`}>
                               {pct}%
                             </span>
                           </TableCell>
@@ -714,7 +953,11 @@ export default function Pipeline() {
                         Open in Google Maps <ExternalLink className="w-3 h-3" />
                       </a>
                       <button
-                        onClick={() => { setStreetViewPoint(null); setSvState('idle'); }}
+                        onClick={() => {
+                          setStreetViewPoint(null);
+                          setSvState('idle');
+                          setSvErrorMessage(null);
+                        }}
                         className="text-[#8B949E] hover:text-[#E6EDF3]"
                       >
                         <X className="w-4 h-4" />
@@ -741,11 +984,38 @@ export default function Pipeline() {
                         </a>
                       </div>
                     )}
+                    {svState === 'error' && (
+                      <div className="flex flex-col items-start gap-2 p-4 text-[#FFB4B4] text-sm max-w-lg">
+                        <span className="font-medium">Street View could not load</span>
+                        <span className="text-xs text-[#8B949E] leading-relaxed">
+                          {svErrorMessage ?? 'Unknown error.'}{' '}
+                          Enable <strong className="text-[#E6EDF3]">Street View Static API</strong> for this key, ensure billing is on, then in
+                          Google Cloud <strong className="text-[#E6EDF3]">APIs &amp; Services → Credentials</strong> open your browser key →{' '}
+                          <strong className="text-[#E6EDF3]">Application restrictions → HTTP referrers</strong> → Add an item that matches how
+                          you open this app (localhost vs LAN IP differ).
+                        </span>
+                        <span className="text-xs text-[#8B949E] leading-relaxed">
+                          Add this referrer entry (copy includes trailing <code className="text-[#E6EDF3]">/*</code>):
+                        </span>
+                        <code className="block w-full max-w-full break-all rounded border border-[#30363D] bg-[#0D1117] px-2 py-1.5 text-xs text-[#79C0FF] select-all">
+                          {streetViewReferrerAllowlistEntry()}
+                        </code>
+                      </div>
+                    )}
                     {svState === 'ready' && svImageUrl && (
                       <img
                         src={svImageUrl}
                         alt={`Street View facing site ${streetViewPoint.index + 1}`}
                         className="w-full h-full object-cover"
+                        referrerPolicy="strict-origin-when-cross-origin"
+                        onError={() => {
+                          const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                          setSvErrorMessage(
+                            `Image request failed (often referrer restrictions). Allow HTTP referrer ${origin ? `${origin}/*` : 'http://localhost:5173/*'} on your Maps key and enable Street View Static API.`,
+                          );
+                          setSvState('error');
+                          setSvImageUrl(null);
+                        }}
                       />
                     )}
                   </div>
@@ -755,21 +1025,85 @@ export default function Pipeline() {
           </Card>
         )}
 
-        {/* Next scheduled run */}
+        {/* Next scheduled run + demo cron simulation */}
         <Card className="bg-[#161B22] border-[#30363D]">
           <CardHeader>
             <CardTitle className="text-[#E6EDF3]">Next Scheduled Run</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-6">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Target Time</div>
                 <div className="text-[#E6EDF3]">Monday 02:00 Local Time</div>
+                <div className="text-xs text-[#8B949E] mt-2 max-w-md">
+                  Production jobs should use the same area as your last Pipeline/Dashboard analysis selection
+                  (stored in this browser).
+                </div>
               </div>
               <div className="text-right">
                 <div className="text-sm text-[#8B949E] mb-1">Countdown</div>
                 <div className="text-2xl font-mono font-semibold text-[#58A6FF]">{nextRunCountdown}</div>
               </div>
+            </div>
+
+            <div className="border-t border-[#30363D] pt-5 space-y-3">
+              <div className="flex items-center gap-2 text-[#E6EDF3] text-sm font-medium">
+                <Timer className="w-4 h-4 text-[#D29922]" />
+                Demo: simulated weekly cron
+              </div>
+              <p className="text-xs text-[#8B949E]">
+                Arm a short countdown; at zero the pipeline runs automatically using the{' '}
+                <span className="text-[#E6EDF3]">current dropdown region</span> if set, otherwise the{' '}
+                <span className="text-[#E6EDF3]">last saved region</span> (same as Monday 02:00 style jobs). If nothing
+                has ever been saved, the local seed-only pipeline runs instead.
+              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="text-xs text-[#8B949E] flex items-center gap-2">
+                  Seconds
+                  <select
+                    className="bg-[#0D1117] border border-[#30363D] rounded px-2 py-1 text-[#E6EDF3] text-sm"
+                    value={demoDurationSec}
+                    disabled={demoRemainingSec !== null || isRunning}
+                    onChange={(e) => setDemoDurationSec(Number(e.target.value))}
+                  >
+                    <option value={15}>15</option>
+                    <option value={30}>30</option>
+                    <option value={60}>60</option>
+                    <option value={120}>120</option>
+                  </select>
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="border-[#D29922] text-[#D29922] hover:bg-[#D29922]/10"
+                  disabled={isRunning || demoRemainingSec !== null}
+                  onClick={() => setDemoRemainingSec(demoDurationSec)}
+                >
+                  Start demo timer
+                </Button>
+                {demoRemainingSec !== null && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="text-[#8B949E]"
+                    onClick={() => setDemoRemainingSec(null)}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </div>
+              {demoRemainingSec !== null && (
+                <div className="rounded-lg border border-[#D29922]/40 bg-[#D29922]/10 px-4 py-3">
+                  <div className="text-xs text-[#8B949E] mb-1">Demo countdown (fires pipeline at 0)</div>
+                  <div className="text-3xl font-mono font-bold text-[#D29922] tabular-nums">
+                    {demoRemainingSec}s
+                  </div>
+                  <Progress
+                    value={((demoDurationSec - demoRemainingSec) / demoDurationSec) * 100}
+                    className="mt-2 h-2 bg-[#21262D]"
+                  />
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -802,17 +1136,11 @@ export default function Pipeline() {
                         {new Date(run.run_at).toLocaleString()}
                       </TableCell>
                       <TableCell>
-                        <span className={`inline-block px-2 py-1 rounded text-xs font-medium ${run.model_used === 'sam_deterministic'
-                            ? 'bg-[#A371F7]/20 text-[#A371F7]'
-                            : run.model_used === 'gee_random_forest'
-                              ? 'bg-[#58A6FF]/20 text-[#58A6FF]'
-                              : 'bg-[#8B949E]/20 text-[#8B949E]'
-                          }`}>
-                          {run.model_used === 'sam_deterministic'
-                            ? 'SAM'
-                            : run.model_used === 'gee_random_forest'
-                              ? 'GEE RF'
-                              : run.model_used ?? '—'}
+                        <span
+                          title={run.model_used === 'gee_threshold' ? 'Stored as gee_threshold (Earth Engine deterministic layer)' : undefined}
+                          className={`inline-block px-2 py-1 rounded text-xs font-medium ${pipelineModelBadgeClass(run.model_used)}`}
+                        >
+                          {displayPipelineModel(run.model_used)}
                         </span>
                       </TableCell>
                       <TableCell className="text-[#E6EDF3]">{run.seed_count}</TableCell>

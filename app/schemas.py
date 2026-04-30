@@ -17,6 +17,14 @@ class SeedProperties(BaseModel):
     date_found: date | None = None
     source_file: str | None = None
     notes: str | None = None
+    use_in_model: bool = Field(
+        default=True,
+        description="When false, the seed is kept but excluded from all model runs.",
+    )
+
+
+class SeedUseInModelUpdate(BaseModel):
+    use_in_model: bool
 
 
 class SeedFeature(BaseModel):
@@ -42,7 +50,16 @@ class GEEPipelineRequest(BaseModel):
 
 
 class TargetStatusUpdate(BaseModel):
-    status: Literal["pending", "in_progress", "treated", "cleared"]
+    """Partial update payload for an operational target.
+
+    Every field is optional so the field-worker UI can patch any combination of
+    status, notes, and proof photo independently. Photos are accepted as
+    base64 / data-URL strings (or null to clear).
+    """
+
+    status: Literal["pending", "in_progress", "treated", "cleared"] | None = None
+    notes: str | None = None
+    proof_photo: str | None = None
 
 
 class TargetResponse(BaseModel):
@@ -52,6 +69,8 @@ class TargetResponse(BaseModel):
     priority_score: float
     status: str
     cluster_id: int | None
+    notes: str | None = None
+    proof_photo: str | None = None
     created_at: datetime
     updated_at: datetime
 

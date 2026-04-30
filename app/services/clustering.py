@@ -12,6 +12,12 @@ EARTH_RADIUS_METERS = 6_371_000
 def cluster_high_risk(
     points: list[dict[str, Any]], radius_meters: float = 300, min_samples: int = 3
 ) -> list[dict[str, Any]]:
+    """Group raw high-risk pixels into actionable sites with DBSCAN.
+
+    The default 300 m haversine radius matches the project spec for
+    operational targeting clustering and SHOULD NOT be lowered without
+    revisiting the precision/recall expectations.
+    """
     if len(points) < min_samples:
         return []
 

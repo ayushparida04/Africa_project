@@ -1,4 +1,5 @@
 import type { Habitat, GroundTruthPoint, PipelineRun } from './mockData';
+import { getRiskLevel } from './risk';
 
 const API_BASE = '/api';
 
@@ -23,6 +24,8 @@ export interface ApiTarget {
   priority_score: number;
   status: string;
   cluster_id: number | null;
+  notes: string | null;
+  proof_photo: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -53,13 +56,7 @@ function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
   };
   const resolvedStatus = statusMap[p.status] ?? 'pending';
   const riskLevel: Habitat['risk_level'] =
-    resolvedStatus === 'treated'
-      ? 'none'
-      : score > 70
-        ? 'high'
-        : score >= 40
-          ? 'medium'
-          : 'none';
+    resolvedStatus === 'treated' ? 'none' : getRiskLevel(score);
 
   // Validate coordinates - use geometry if properties are missing
   let lat = p.latitude;
@@ -81,7 +78,8 @@ function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
     status: resolvedStatus,
     assigned_team: `Team ${String.fromCharCode(65 + (index % 4))}`,
     last_updated: p.updated_at,
-    notes: '',
+    notes: p.notes ?? '',
+    proof_photo: p.proof_photo ?? undefined,
     source: 'target',
   };
 }
@@ -128,8 +126,7 @@ function predictionToHabitat(
 ): Habitat {
   const [lng, lat] = f.geometry.coordinates;
   const score = toProbabilityPercent(f.properties.priority_score);
-  const riskLevel: Habitat['risk_level'] =
-    score > 70 ? 'high' : score >= 40 ? 'medium' : 'none';
+  const riskLevel: Habitat['risk_level'] = getRiskLevel(score);
   return {
     id: f.properties.id,
     coordinates: { lat, lng },
@@ -171,14 +168,27 @@ export async function fetchPredictionHabitats({
   return data.features.map((feature) => predictionToHabitat(feature, runLabelById));
 }
 
+export interface TargetUpdateInput {
+  status?: 'pending' | 'in_progress' | 'treated' | 'cleared';
+  notes?: string | null;
+  proof_photo?: string | null;
+}
+
+export async function updateTargetApi(
+  id: string,
+  payload: TargetUpdateInput,
+): Promise<ApiTarget> {
+  return apiFetch<ApiTarget>(`/targets/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function updateHabitatStatusApi(
   id: string,
   status: 'pending' | 'in_progress' | 'treated' | 'cleared',
 ): Promise<ApiTarget> {
-  return apiFetch<ApiTarget>(`/targets/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status }),
-  });
+  return updateTargetApi(id, { status });
 }
 
 export async function exportTargets(format: 'csv' | 'geojson'): Promise<Blob> {
@@ -200,6 +210,7 @@ interface ApiSeedFeature {
     source_file: string | null;
     notes: string | null;
     created_at: string;
+    use_in_model?: boolean;
   };
   geometry: { type: 'Point'; coordinates: [number, number] };
 }
@@ -221,7 +232,19 @@ function seedToGroundTruth(f: ApiSeedFeature): GroundTruthPoint {
     notes: p.notes ?? '',
     submitted_by: p.source_file ?? 'API',
     created_at: p.created_at,
+    use_in_model: p.use_in_model !== false,
   };
+}
+
+export async function patchSeed(
+  id: string,
+  use_in_model: boolean,
+): Promise<{ id: string; use_in_model: boolean }> {
+  const enc = encodeURIComponent(id);
+  return apiFetch(`/seeds/${enc}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ use_in_model }),
+  });
 }
 
 export async function deleteSeed(id: string): Promise<void> {
@@ -263,6 +286,7 @@ export async function postSeeds(
         date_found: toISODate(pt.date_observed),
         source_file: pt.submitted_by,
         notes: pt.notes || null,
+        use_in_model: true,
       },
       geometry: {
         type: 'Point' as const,
@@ -275,6 +299,27 @@ export async function postSeeds(
 
 // ── Admin Stats ─────────────────────────────────────────────────────
 
+export interface PipelineMetrics {
+  tp: number;
+  fp: number;
+  tn: number;
+  fn: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  support_positive: number;
+  support_negative: number;
+  target_precision: number;
+  target_recall: number;
+  meets_target_precision: boolean;
+  meets_target_recall: boolean;
+  meets_targets: boolean;
+  model: string;
+  decision_threshold: number;
+  sample_count: number;
+  folds?: number;
+}
+
 export interface PipelineRunHistoryItem {
   run_id: string;
   run_at: string;
@@ -283,10 +328,13 @@ export interface PipelineRunHistoryItem {
   targets_generated: number;
   status: string;
   notes: string | null;
+  metrics?: PipelineMetrics | null;
 }
 
 export interface AdminStats {
   total_seeds: number;
+  seeds_enabled_for_model: number;
+  seeds_disabled_for_model: number;
   positive_seeds: number;
   negative_seeds: number;
   total_targets: number;
@@ -368,6 +416,7 @@ export interface GEEPipelineResult {
   high_risk_pixels: number;
   targets_generated: number;
   job_id: string;
+  metrics?: PipelineMetrics | null;
   geojson: {
     type: 'FeatureCollection';
     features: GEETargetFeature[];

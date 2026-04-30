@@ -9,3 +9,5 @@ def test_admin_stats_structure(client):
     assert "targets_by_status" in data
     assert "last_pipeline_run" in data
     assert "model_mode" in data
+    assert "seeds_enabled_for_model" in data
+    assert "seeds_disabled_for_model" in data

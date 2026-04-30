@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import Any
+import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Callable
 
 
 try:
@@ -12,6 +14,69 @@ else:
     _IMPORT_ERROR = None
 
 from ..config import GEE_PROJECT_ID, GEE_SERVICE_ACCOUNT_EMAIL, GEE_SERVICE_ACCOUNT_FILE
+
+logger = logging.getLogger(__name__)
+
+# Default number of worker threads used to fan out per-tile getInfo() calls.
+# Earth Engine accepts concurrent requests, and the per-tile work is dominated
+# by network round-trips, so threading gives a near-linear speedup until we
+# hit the EE quota (typically ~10 concurrent requests).
+DEFAULT_TILE_WORKERS = 4
+
+
+def _iter_tile_geometries(bbox: list[float], grid_size: int):
+    """Yield (x_idx, y_idx, ee.Geometry.Rectangle) for each tile in a grid."""
+    if ee is None:
+        raise RuntimeError("Earth Engine is not available.")
+
+    west, south, east, north = [float(value) for value in bbox]
+    lon_step = (east - west) / grid_size
+    lat_step = (north - south) / grid_size
+
+    for x_idx in range(grid_size):
+        tile_west = west + (lon_step * x_idx)
+        tile_east = east if x_idx == grid_size - 1 else tile_west + lon_step
+        for y_idx in range(grid_size):
+            tile_south = south + (lat_step * y_idx)
+            tile_north = north if y_idx == grid_size - 1 else tile_south + lat_step
+            tile_geom = ee.Geometry.Rectangle(
+                [tile_west, tile_south, tile_east, tile_north]
+            )
+            yield x_idx, y_idx, tile_geom
+
+
+def _run_tiles_in_parallel(
+    tasks: list[Callable[[], list[dict]]],
+    *,
+    max_workers: int = DEFAULT_TILE_WORKERS,
+) -> list[dict]:
+    """Run per-tile sampling tasks concurrently and concatenate their results.
+
+    Each task is a zero-arg callable that performs `image.sample(...).getInfo()`
+    for one tile and returns a list of point dicts. Failures in a single tile
+    are logged and skipped so a bad sub-region cannot kill the whole pipeline.
+    """
+    if not tasks:
+        return []
+
+    workers = max(1, min(max_workers, len(tasks)))
+    results: list[dict] = []
+    if workers == 1:
+        for task in tasks:
+            try:
+                results.extend(task())
+            except Exception:  # pragma: no cover - logging only
+                logger.exception("Tile task failed")
+        return results
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(task) for task in tasks]
+        for future in as_completed(futures):
+            try:
+                results.extend(future.result())
+            except Exception:  # pragma: no cover - logging only
+                logger.exception("Tile task failed")
+    return results
 
 
 def _mask_sentinel2_clouds(image: Any):
@@ -243,6 +308,22 @@ class AedesEngine:
 
         return ee.FeatureCollection(points).geometry().bounds()
 
+    def permanent_water_exclusion_mask(self, region: Any):
+        """Pixels == 1 where RF / threshold outputs are kept; ocean and permanent
+        water (JRC occurrence >= 60) are masked out. Matches ``build_threshold_risk_map``.
+        """
+        if ee is None:
+            raise RuntimeError("Earth Engine is not available.")
+
+        roi_geom = self.roi_to_geometry(region)
+        return (
+            ee.Image("JRC/GSW1_4/GlobalSurfaceWater")
+            .select("occurrence")
+            .unmask(0)
+            .lt(60)
+            .clip(roi_geom)
+        )
+
     def train_and_predict(
         self,
         bio_stack: Any,
@@ -317,7 +398,8 @@ class AedesEngine:
         )
         classifier = classifier.setOutputMode("PROBABILITY")
         risk_map = prediction_stack.classify(classifier).clip(roi_geom)
-        return risk_map.select("classification")
+        land_mask = self.permanent_water_exclusion_mask(roi)
+        return risk_map.select("classification").updateMask(land_mask)
 
     def train_classifier(
         self,
@@ -386,18 +468,22 @@ class AedesEngine:
             raise RuntimeError("Earth Engine is not available.")
 
         roi_geom = self.roi_to_geometry(roi)
-        urban = feature_stack.select("urban_density")
-        temp = feature_stack.select("temp_c")
-        risk_mask = urban.gt(0.6).And(temp.gt(25))
-        urban_component = urban.add(1).divide(2).clamp(0, 1)
-        temp_component = temp.subtract(15).divide(20).clamp(0, 1)
+        urban = feature_stack.select("urban_density").unmask(0)
+        temp = feature_stack.select("temp_c").unmask(25)
+        standing_water = feature_stack.select("standing_water").unmask(0)
+        land_mask = self.permanent_water_exclusion_mask(roi)
+
+        # Keep in sync with app.services.model_service.score_deterministic (0–100).
+        urban_component = urban.add(0.35).divide(0.95).clamp(0, 1)
+        temp_component = temp.subtract(17).divide(16).clamp(0, 1)
+        water_component = standing_water.clamp(0, 1)
         risk_score = (
-            urban_component.add(temp_component)
-            .divide(2)
-            .multiply(100)
+            urban_component.multiply(32)
+            .add(temp_component.multiply(34))
+            .add(water_component.multiply(34))
             .rename("classification")
         )
-        return risk_score.updateMask(risk_mask).clip(roi_geom)
+        return risk_score.updateMask(land_mask).clip(roi_geom)
 
     def sample_classified_points_tiled(
         self,
@@ -407,28 +493,23 @@ class AedesEngine:
         scale: int = 10,
         max_points_per_tile: int = 75,
         grid_size: int = 4,
+        max_workers: int = DEFAULT_TILE_WORKERS,
     ) -> list[dict]:
-        """Sample feature points by tile and classify the sampled points."""
+        """Sample feature points by tile and classify the sampled points.
+
+        Uses parallel tiling: the bbox is split into a grid_size × grid_size
+        grid and every tile's sample/classify/getInfo round-trip runs on its
+        own worker thread, drastically reducing wall-clock time for large ROIs.
+        """
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
 
-        west, south, east, north = [float(value) for value in bbox]
-        lon_step = (east - west) / grid_size
-        lat_step = (north - south) / grid_size
-        feature_stack = feature_stack.unmask()
+        bbox_geom = ee.Geometry.Rectangle(bbox)
+        land_mask = self.permanent_water_exclusion_mask(bbox_geom)
+        feature_stack = feature_stack.unmask().updateMask(land_mask)
 
-        results: list[dict] = []
-        seen: set[tuple[float, float]] = set()
-        for x_idx in range(grid_size):
-            for y_idx in range(grid_size):
-                tile_west = west + (lon_step * x_idx)
-                tile_east = east if x_idx == grid_size - 1 else tile_west + lon_step
-                tile_south = south + (lat_step * y_idx)
-                tile_north = north if y_idx == grid_size - 1 else tile_south + lat_step
-                tile_geom = ee.Geometry.Rectangle(
-                    [tile_west, tile_south, tile_east, tile_north]
-                )
-
+        def _build_task(tile_geom):
+            def task() -> list[dict]:
                 samples = feature_stack.sample(
                     region=tile_geom,
                     scale=scale,
@@ -438,22 +519,37 @@ class AedesEngine:
                 )
                 classified = samples.classify(classifier)
                 info = classified.getInfo()
+                tile_results: list[dict] = []
                 for feat in info.get("features", []):
                     coords = feat["geometry"]["coordinates"]
-                    key = (round(float(coords[0]), 7), round(float(coords[1]), 7))
-                    if key in seen:
-                        continue
-                    seen.add(key)
                     score = feat["properties"].get("classification")
                     if score is None:
                         continue
-                    results.append({
+                    tile_results.append({
                         "longitude": float(coords[0]),
                         "latitude": float(coords[1]),
                         "score": float(score),
                     })
+                return tile_results
 
-        return results
+            return task
+
+        tasks = [
+            _build_task(tile_geom)
+            for _, _, tile_geom in _iter_tile_geometries(bbox, grid_size)
+        ]
+        raw = _run_tiles_in_parallel(tasks, max_workers=max_workers)
+
+        # De-duplicate points that landed on the seam between adjacent tiles.
+        seen: set[tuple[float, float]] = set()
+        deduped: list[dict] = []
+        for point in raw:
+            key = (round(point["longitude"], 7), round(point["latitude"], 7))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(point)
+        return deduped
 
     def normalize_risk_map(
         self,
@@ -486,7 +582,12 @@ class AedesEngine:
                 risk_map.multiply(0),
             )
         )
-        return normalized.rename("classification").clip(roi_geom)
+        land_mask = self.permanent_water_exclusion_mask(roi)
+        return (
+            normalized.rename("classification")
+            .clip(roi_geom)
+            .updateMask(land_mask)
+        )
 
     def extract_high_risk_points(
         self,
@@ -496,13 +597,21 @@ class AedesEngine:
         scale: int = 10,
         max_points: int = 5000,
     ) -> list[dict]:
-        """Threshold the probability map and return centroids of high-risk pixels
-        as a list of dicts with longitude, latitude, and score."""
+        """Threshold the map and return centroids of high-risk pixels.
+
+        For 0–100 risk scores, pixels with value ``>= threshold`` are kept
+        (e.g. 50 means "50% risk and above"). For 0–1 probability maps, pixels
+        with value ``> threshold`` are kept (e.g. 0.5 means above 50% probability).
+        """
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
 
         roi_geom = self.roi_to_geometry(roi)
-        high_risk = risk_map.gte(threshold).selfMask()
+        land_mask = self.permanent_water_exclusion_mask(roi)
+        score_map = risk_map.rename("classification").updateMask(land_mask)
+        high_risk = score_map.updateMask(
+            score_map.gt(threshold) if threshold <= 1.0 else score_map.gte(threshold)
+        )
 
         points = high_risk.sample(
             region=roi_geom,
@@ -532,28 +641,21 @@ class AedesEngine:
         scale: int = 10,
         max_points_per_tile: int = 200,
         grid_size: int = 4,
+        max_workers: int = DEFAULT_TILE_WORKERS,
     ) -> list[dict]:
-        """Extract high-risk points by sampling smaller bbox tiles separately."""
+        """Extract high-risk points by sampling smaller bbox tiles in parallel."""
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
 
-        west, south, east, north = [float(value) for value in bbox]
-        lon_step = (east - west) / grid_size
-        lat_step = (north - south) / grid_size
-        high_risk = risk_map.gte(threshold).selfMask()
+        bbox_geom = ee.Geometry.Rectangle(bbox)
+        land_mask = self.permanent_water_exclusion_mask(bbox_geom)
+        score_map = risk_map.rename("classification").updateMask(land_mask)
+        high_risk = score_map.updateMask(
+            score_map.gt(threshold) if threshold <= 1.0 else score_map.gte(threshold)
+        )
 
-        results: list[dict] = []
-        seen: set[tuple[float, float]] = set()
-        for x_idx in range(grid_size):
-            for y_idx in range(grid_size):
-                tile_west = west + (lon_step * x_idx)
-                tile_east = east if x_idx == grid_size - 1 else tile_west + lon_step
-                tile_south = south + (lat_step * y_idx)
-                tile_north = north if y_idx == grid_size - 1 else tile_south + lat_step
-                tile_geom = ee.Geometry.Rectangle(
-                    [tile_west, tile_south, tile_east, tile_north]
-                )
-
+        def _build_task(tile_geom):
+            def task() -> list[dict]:
                 points = high_risk.sample(
                     region=tile_geom,
                     scale=scale,
@@ -562,20 +664,34 @@ class AedesEngine:
                     tileScale=8,
                 )
                 info = points.getInfo()
+                tile_results: list[dict] = []
                 for feat in info.get("features", []):
                     coords = feat["geometry"]["coordinates"]
-                    key = (round(float(coords[0]), 7), round(float(coords[1]), 7))
-                    if key in seen:
-                        continue
-                    seen.add(key)
                     score = feat["properties"].get("classification", threshold)
-                    results.append({
+                    tile_results.append({
                         "longitude": float(coords[0]),
                         "latitude": float(coords[1]),
                         "score": float(score),
                     })
+                return tile_results
 
-        return results
+            return task
+
+        tasks = [
+            _build_task(tile_geom)
+            for _, _, tile_geom in _iter_tile_geometries(bbox, grid_size)
+        ]
+        raw = _run_tiles_in_parallel(tasks, max_workers=max_workers)
+
+        seen: set[tuple[float, float]] = set()
+        deduped: list[dict] = []
+        for point in raw:
+            key = (round(point["longitude"], 7), round(point["latitude"], 7))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(point)
+        return deduped
 
     def sample_risk_points_tiled(
         self,
@@ -584,28 +700,18 @@ class AedesEngine:
         scale: int = 10,
         max_points_per_tile: int = 75,
         grid_size: int = 4,
+        max_workers: int = DEFAULT_TILE_WORKERS,
     ) -> list[dict]:
-        """Sample classified RF scores from smaller bbox tiles without raster thresholding."""
+        """Sample classified RF scores from smaller bbox tiles in parallel."""
         if ee is None:
             raise RuntimeError("Earth Engine is not available.")
 
-        west, south, east, north = [float(value) for value in bbox]
-        lon_step = (east - west) / grid_size
-        lat_step = (north - south) / grid_size
-        score_map = risk_map.rename("classification")
+        bbox_geom = ee.Geometry.Rectangle(bbox)
+        land_mask = self.permanent_water_exclusion_mask(bbox_geom)
+        score_map = risk_map.rename("classification").updateMask(land_mask)
 
-        results: list[dict] = []
-        seen: set[tuple[float, float]] = set()
-        for x_idx in range(grid_size):
-            for y_idx in range(grid_size):
-                tile_west = west + (lon_step * x_idx)
-                tile_east = east if x_idx == grid_size - 1 else tile_west + lon_step
-                tile_south = south + (lat_step * y_idx)
-                tile_north = north if y_idx == grid_size - 1 else tile_south + lat_step
-                tile_geom = ee.Geometry.Rectangle(
-                    [tile_west, tile_south, tile_east, tile_north]
-                )
-
+        def _build_task(tile_geom):
+            def task() -> list[dict]:
                 points = score_map.sample(
                     region=tile_geom,
                     scale=scale,
@@ -614,19 +720,33 @@ class AedesEngine:
                     tileScale=16,
                 )
                 info = points.getInfo()
+                tile_results: list[dict] = []
                 for feat in info.get("features", []):
                     coords = feat["geometry"]["coordinates"]
-                    key = (round(float(coords[0]), 7), round(float(coords[1]), 7))
-                    if key in seen:
-                        continue
-                    seen.add(key)
                     score = feat["properties"].get("classification")
                     if score is None:
                         continue
-                    results.append({
+                    tile_results.append({
                         "longitude": float(coords[0]),
                         "latitude": float(coords[1]),
                         "score": float(score),
                     })
+                return tile_results
 
-        return results
+            return task
+
+        tasks = [
+            _build_task(tile_geom)
+            for _, _, tile_geom in _iter_tile_geometries(bbox, grid_size)
+        ]
+        raw = _run_tiles_in_parallel(tasks, max_workers=max_workers)
+
+        seen: set[tuple[float, float]] = set()
+        deduped: list[dict] = []
+        for point in raw:
+            key = (round(point["longitude"], 7), round(point["latitude"], 7))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(point)
+        return deduped
