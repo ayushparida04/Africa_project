@@ -11,6 +11,7 @@ import { Label } from '../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Textarea } from '../components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { Switch } from '../components/ui/switch';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { getAuth } from '../../lib/auth';
 import { GroundTruthPoint } from '../../lib/mockData';
@@ -19,9 +20,8 @@ import {
   loadGroundTruthPoints,
   addGroundTruthPoints,
   deleteGroundTruthPoint,
-  getGroundTruthCount,
+  updateSeedUseInModel,
 } from '../../lib/habitatStore';
-import { fetchAdminStats } from '../../lib/api';
 import '../../styles/leaflet.css';
 
 interface StagedPoint {
@@ -38,28 +38,29 @@ export default function TrainingData() {
   const mapRef = useRef<L.Map | null>(null);
 
   const [stagedPoints, setStagedPoints] = useState<StagedPoint[]>([]);
-  const [existingPoints, setExistingPoints] = useState<GroundTruthPoint[]>(getAllGroundTruthPoints());
+  const [existingPoints, setExistingPoints] = useState<GroundTruthPoint[]>([]);
+  const [seedsHydrated, setSeedsHydrated] = useState(false);
   const [filterLabel, setFilterLabel] = useState('all');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [isRetraining, setIsRetraining] = useState(false);
-  const [serverModelMode, setServerModelMode] = useState<string | null>(null);
 
   useEffect(() => {
-    loadGroundTruthPoints().then(setExistingPoints);
-    fetchAdminStats()
-      .then((s) => setServerModelMode(s.model_mode))
-      .catch(() => { });
+    loadGroundTruthPoints().then((rows) => {
+      setExistingPoints(rows);
+      setSeedsHydrated(true);
+    });
   }, []);
 
-  // Form state
+  const seedsEnabledForModel = existingPoints.filter((p) => p.use_in_model !== false).length;
+  const pointCount = existingPoints.length;
+  /** Same rule as the API: RF when more than 50 *enabled* seeds — must follow table toggles, not cached admin stats. */
+  const modelMode = seedsEnabledForModel > 50 ? 'random_forest' : 'deterministic';
+
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
   const [label, setLabel] = useState<'present' | 'absent'>('present');
   const [dateObserved, setDateObserved] = useState(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState('');
-
-  const pointCount = existingPoints.length;
-  const modelMode = pointCount >= 50 ? 'random_forest' : 'threshold';
 
   // Initialize map
   useEffect(() => {
@@ -100,16 +101,21 @@ export default function TrainingData() {
 
     // Add existing points
     existingPoints.forEach((point) => {
-      const color = point.label === 'present' ? '#3FB950' : '#F85149';
+      const useModel = point.use_in_model !== false;
+      const color = useModel
+        ? point.label === 'present'
+          ? '#3FB950'
+          : '#F85149'
+        : '#484F58';
       L.circleMarker([point.lat, point.lng], {
         radius: 6,
         fillColor: color,
         color: '#fff',
         weight: 2,
         opacity: 1,
-        fillOpacity: 0.7,
+        fillOpacity: useModel ? 0.75 : 0.35,
       })
-        .bindTooltip(`${point.id}: ${point.label}`)
+        .bindTooltip(`${point.id}: ${point.label}${useModel ? '' : ' (excluded from model)'}`)
         .addTo(map);
     });
 
@@ -201,6 +207,20 @@ export default function TrainingData() {
       await deleteGroundTruthPoint(deleteId);
       setExistingPoints(getAllGroundTruthPoints());
       setDeleteId(null);
+    }
+  };
+
+  const handleToggleUseInModel = async (id: string, use_in_model: boolean) => {
+    setExistingPoints((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, use_in_model } : p)),
+    );
+    try {
+      await updateSeedUseInModel(id, use_in_model);
+      setExistingPoints([...getAllGroundTruthPoints()]);
+    } catch {
+      setExistingPoints((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, use_in_model: !use_in_model } : p)),
+      );
     }
   };
 
@@ -312,9 +332,9 @@ export default function TrainingData() {
 
     if (format === 'csv') {
       const csv = [
-        'ID,Latitude,Longitude,Label,Date Observed,Submitted By,Notes',
+        'ID,Latitude,Longitude,Label,Date Observed,Submitted By,Use In Model,Notes',
         ...filtered.map((p) =>
-          `${p.id},${p.lat},${p.lng},${p.label},${p.date_observed},${p.submitted_by},"${p.notes}"`
+          `${p.id},${p.lat},${p.lng},${p.label},${p.date_observed},${p.submitted_by},${p.use_in_model !== false ? 'yes' : 'no'},"${p.notes}"`
         ),
       ].join('\n');
 
@@ -335,6 +355,7 @@ export default function TrainingData() {
             date_observed: p.date_observed,
             submitted_by: p.submitted_by,
             notes: p.notes,
+            use_in_model: p.use_in_model !== false,
           },
           geometry: {
             type: 'Point',
@@ -396,6 +417,9 @@ export default function TrainingData() {
           {/* Model mode indicator */}
           <Card className="bg-[#161B22] border-[#30363D]">
             <CardContent className="pt-6">
+              {!seedsHydrated ? (
+                <div className="text-sm text-[#8B949E]">Loading training points…</div>
+              ) : (
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-sm text-[#8B949E] mb-1">Current Model Mode</div>
@@ -408,8 +432,13 @@ export default function TrainingData() {
                       : `Low Data Mode — Deterministic Model Active ⚠`}
                   </div>
                   <div className="text-sm text-[#8B949E] mt-1">
-                    {pointCount} training points
+                    {seedsEnabledForModel} of {pointCount} point{pointCount === 1 ? '' : 's'} feed the model
                   </div>
+                  <p className="text-xs text-[#6E7681] mt-2 max-w-xl leading-relaxed">
+                    Pipeline / GEE use only points left <strong className="text-[#8B949E]">on</strong> here.
+                    Random Forest runs only when <strong className="text-[#8B949E]">more than 50</strong> of those are on
+                    (e.g. 53 on minus 2 off still leaves 51 on → RF).
+                  </p>
                 </div>
                 <Button
                   onClick={handleRetrain}
@@ -429,6 +458,7 @@ export default function TrainingData() {
                   )}
                 </Button>
               </div>
+              )}
             </CardContent>
           </Card>
 
@@ -560,6 +590,10 @@ export default function TrainingData() {
                     <span className="text-[#8B949E]">Habitat Absent</span>
                   </div>
                   <div className="flex items-center gap-2">
+                    <div className="w-3 h-3 rounded-full bg-[#484F58]" />
+                    <span className="text-[#8B949E]">Excluded from model</span>
+                  </div>
+                  <div className="flex items-center gap-2">
                     <div className="w-3 h-3 rounded-full bg-[#58A6FF] border-2 border-white" />
                     <span className="text-[#8B949E]">Staged</span>
                   </div>
@@ -679,6 +713,9 @@ export default function TrainingData() {
               </div>
             </CardHeader>
             <CardContent>
+              {!seedsHydrated ? (
+                <div className="text-sm text-[#8B949E] py-8 text-center">Loading training points…</div>
+              ) : (
               <div className="border border-[#30363D] rounded-lg overflow-hidden max-h-[500px] overflow-y-auto">
                 <Table>
                   <TableHeader className="sticky top-0 bg-[#161B22]">
@@ -689,12 +726,16 @@ export default function TrainingData() {
                       <TableHead className="text-[#8B949E]">Label</TableHead>
                       <TableHead className="text-[#8B949E]">Date Observed</TableHead>
                       <TableHead className="text-[#8B949E]">Submitted By</TableHead>
+                      <TableHead className="text-[#8B949E] text-center w-[100px]">Use in model</TableHead>
                       <TableHead className="text-[#8B949E]"></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {filteredExisting.map((point) => (
-                      <TableRow key={point.id} className="border-[#30363D]">
+                      <TableRow
+                        key={point.id}
+                        className={`border-[#30363D] ${point.use_in_model === false ? 'opacity-60' : ''}`}
+                      >
                         <TableCell className="font-mono text-[#E6EDF3]">{point.id}</TableCell>
                         <TableCell className="font-mono text-[#E6EDF3]">{point.lat?.toFixed?.(6) ?? 'N/A'}</TableCell>
                         <TableCell className="font-mono text-[#E6EDF3]">{point.lng?.toFixed?.(6) ?? 'N/A'}</TableCell>
@@ -708,6 +749,13 @@ export default function TrainingData() {
                         </TableCell>
                         <TableCell className="text-[#8B949E]">{point.date_observed}</TableCell>
                         <TableCell className="text-[#8B949E]">{point.submitted_by}</TableCell>
+                        <TableCell className="text-center">
+                          <Switch
+                            checked={point.use_in_model !== false}
+                            onCheckedChange={(v) => void handleToggleUseInModel(point.id, v)}
+                            className="data-[state=checked]:bg-[#3FB950]"
+                          />
+                        </TableCell>
                         <TableCell>
                           <Button
                             variant="ghost"
@@ -723,6 +771,7 @@ export default function TrainingData() {
                   </TableBody>
                 </Table>
               </div>
+              )}
             </CardContent>
           </Card>
         </div>

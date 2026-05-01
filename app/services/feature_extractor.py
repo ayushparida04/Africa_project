@@ -35,8 +35,12 @@ def extract_features(seeds: list[Seed]) -> list[dict[str, Any]]:
         temperature_c = rng.uniform(15, 35)
 
         if seed.label == 1:
-            ndwi = _biased(ndwi, 0.15, -1, 1)
-            soil_moisture = _biased(soil_moisture, 0.1, 0, 0.6)
+            # Present sites: shift toward warmer, wetter, more built-up signals so
+            # deterministic scores cross the default 50% cut more often vs negatives.
+            ndwi = _biased(ndwi, 0.22, -1, 1)
+            ndbi = _biased(ndbi, 0.12, -1, 1)
+            temperature_c = _biased(temperature_c, 4.0, 15, 40)
+            soil_moisture = _biased(soil_moisture, 0.12, 0, 0.6)
 
         features = {
             "ndvi": float(ndvi),

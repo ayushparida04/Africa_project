@@ -7,9 +7,20 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Seed
-from ..schemas import SeedFeatureCollection
+from ..schemas import SeedFeatureCollection, SeedUseInModelUpdate
 
 router = APIRouter(tags=["seeds"])
+
+_DUPLICATE_TOL = 0.0001  # ~11 m; matches prior SQL between() window
+
+
+def _has_seed_near(db: Session, latitude: float, longitude: float) -> bool:
+    for s in db.query(Seed).all():
+        if abs(s.latitude - latitude) <= _DUPLICATE_TOL and abs(
+            s.longitude - longitude
+        ) <= _DUPLICATE_TOL:
+            return True
+    return False
 
 
 @router.post("/seeds")
@@ -31,11 +42,7 @@ def create_seeds(payload: SeedFeatureCollection, db: Session = Depends(get_db)):
             continue
 
         # Block duplicates: skip if a seed within ~11m already exists
-        already_exists = db.query(Seed).filter(
-            Seed.latitude.between(latitude - 0.0001, latitude + 0.0001),
-            Seed.longitude.between(longitude - 0.0001, longitude + 0.0001),
-        ).first()
-        if already_exists:
+        if _has_seed_near(db, latitude, longitude):
             skipped += 1
             continue
 
@@ -48,6 +55,7 @@ def create_seeds(payload: SeedFeatureCollection, db: Session = Depends(get_db)):
             date_found=props.date_found,
             source_file=props.source_file,
             notes=props.notes,
+            use_in_model=props.use_in_model,
             geom=WKTElement(f"POINT({longitude} {latitude})", srid=4326),
             created_at=datetime.utcnow(),
         )
@@ -88,6 +96,7 @@ def list_seeds(
                     else None,
                     "source_file": seed.source_file,
                     "notes": seed.notes,
+                    "use_in_model": seed.use_in_model,
                     "created_at": seed.created_at.isoformat(),
                 },
                 "geometry": {
@@ -102,11 +111,29 @@ def list_seeds(
 
 @router.delete("/seeds/{seed_id}", status_code=204)
 def delete_seed(seed_id: UUID, db: Session = Depends(get_db)):
-    seed = db.query(Seed).filter(Seed.id == seed_id).first()
+    seed = db.query(Seed).filter_by(id=seed_id).first()
     if not seed:
         raise HTTPException(status_code=404, detail="Seed not found.")
     db.delete(seed)
     db.commit()
+
+
+@router.patch("/seeds/{seed_id}")
+def patch_seed(
+    seed_id: UUID, payload: SeedUseInModelUpdate, db: Session = Depends(get_db)
+):
+    """Persist ``use_in_model`` with a bulk UPDATE so toggles reliably affect pipeline runs."""
+    updated = db.query(Seed).filter_by(id=seed_id).update(
+        {"use_in_model": payload.use_in_model},
+        synchronize_session=False,
+    )
+    if updated == 0:
+        raise HTTPException(status_code=404, detail="Seed not found.")
+    db.commit()
+    return {
+        "id": str(seed_id),
+        "use_in_model": payload.use_in_model,
+    }
 
 
 @router.get("/seeds/sample")
@@ -123,6 +150,7 @@ def sample_seed_payload():
                     "date_found": "2025-05-20",
                     "source_file": "kenya_seeds.geojson",
                     "notes": "Standing water near croplands",
+                    "use_in_model": True,
                 },
                 "geometry": {"type": "Point", "coordinates": [36.8219, -1.2921]},
             }

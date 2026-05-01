@@ -7,7 +7,6 @@ import { Button } from '../components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Textarea } from '../components/ui/textarea';
 import { Label } from '../components/ui/label';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { Habitat } from '../../lib/mockData';
 import { getAuth } from '../../lib/auth';
 import {
@@ -19,6 +18,7 @@ import {
   toStatusLabel,
 } from '../../lib/habitatStore';
 import { fetchPredictionHabitats, fetchPredictionPointRuns, fetchSeeds, type PredictionPointRun } from '../../lib/api';
+import { HABITATS_SYNC_CHANNEL } from '../../lib/habitatSync';
 import '../../styles/leaflet.css';
 
 export default function MapView() {
@@ -30,12 +30,15 @@ export default function MapView() {
   const [selectedHabitat, setSelectedHabitat] = useState<Habitat | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [colorMode, setColorMode] = useState<'status' | 'risk'>('status');
-  const [pointSource, setPointSource] = useState<string>('targets_and_raw');
+  const [pointSource, setPointSource] = useState<string>(() =>
+    typeof window !== 'undefined' && getAuth()?.role === 'field_worker'
+      ? 'targets'
+      : 'targets_and_raw',
+  );
   const [selectedRunId, setSelectedRunId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [notes, setNotes] = useState('');
   const [uploadedPhoto, setUploadedPhoto] = useState<string | null>(null);
-  const [showPhotoRequiredDialog, setShowPhotoRequiredDialog] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const isEditableTarget = (habitat: Habitat | null): habitat is Habitat =>
     !!habitat &&
@@ -146,10 +149,31 @@ export default function MapView() {
   }, [dataVersion, pointSource, predictionRuns, runLabelById, selectedRunId]);
 
   useEffect(() => {
+    const bump = () => setDataVersion((version) => version + 1);
+    window.addEventListener('habitats-changed', bump);
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel(HABITATS_SYNC_CHANNEL);
+        bc.addEventListener('message', bump);
+      } catch {
+        bc = null;
+      }
+    }
+    return () => {
+      window.removeEventListener('habitats-changed', bump);
+      if (bc) {
+        bc.removeEventListener('message', bump);
+        bc.close();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const interval = setInterval(() => {
       // Poll for live updates from the API so status changes appear quickly.
       setDataVersion((version) => version + 1);
-    }, 8000);
+    }, 5000);
     return () => clearInterval(interval);
   }, []);
 
@@ -191,35 +215,29 @@ export default function MapView() {
     }
   };
 
-  const handleSaveNotes = () => {
+  const handleSaveNotes = async () => {
     if (!isEditableTarget(selectedHabitat)) return;
 
-    const updated = updateHabitatNotes(selectedHabitat.id, notes);
+    const updated = await updateHabitatNotes(selectedHabitat.id, notes);
     if (updated) {
       setSelectedHabitat(updated);
       setDataVersion((version) => version + 1);
     }
   };
 
-  const handleMarkAsTreated = () => {
+  const handleMarkAsTreated = async () => {
     if (!isEditableTarget(selectedHabitat)) return;
 
-    // Check if photo has been uploaded and saved
-    if (!selectedHabitat.proof_photo && !uploadedPhoto) {
-      setShowPhotoRequiredDialog(true);
-      return;
-    }
-
-    // If photo is uploaded but not saved, save it first
+    // Photo is optional. Persist any pending upload first so it is stored
+    // alongside the treated status.
     if (uploadedPhoto && uploadedPhoto !== selectedHabitat.proof_photo) {
-      const photoUpdated = updateHabitatPhoto(selectedHabitat.id, uploadedPhoto);
+      const photoUpdated = await updateHabitatPhoto(selectedHabitat.id, uploadedPhoto);
       if (photoUpdated) {
         setSelectedHabitat(photoUpdated);
         setDataVersion((version) => version + 1);
       }
     }
 
-    // Set operational status to treated after photo validation.
     handleStatusChange('treated');
   };
 
@@ -274,13 +292,10 @@ export default function MapView() {
     }
   };
 
-  const handleSavePhoto = () => {
-    if (!isEditableTarget(selectedHabitat) || !uploadedPhoto) {
-      setShowPhotoRequiredDialog(true);
-      return;
-    }
+  const handleSavePhoto = async () => {
+    if (!isEditableTarget(selectedHabitat) || !uploadedPhoto) return;
 
-    const updated = updateHabitatPhoto(selectedHabitat.id, uploadedPhoto);
+    const updated = await updateHabitatPhoto(selectedHabitat.id, uploadedPhoto);
     if (updated) {
       setSelectedHabitat(updated);
       setUploadedPhoto(null);
@@ -448,9 +463,9 @@ export default function MapView() {
               <div className="flex gap-3">
                 <div className="flex-1">
                   <div className="text-sm text-[#8B949E] mb-1">Probability</div>
-                  <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${selectedHabitat.probability >= 85
+                  <div className={`inline-block px-3 py-1 rounded text-sm font-semibold ${selectedHabitat.probability > 50
                       ? 'bg-[#F85149]/20 text-[#F85149]'
-                      : selectedHabitat.probability >= 40
+                      : selectedHabitat.probability > 0
                         ? 'bg-[#D29922]/20 text-[#D29922]'
                         : 'bg-[#3FB950]/20 text-[#3FB950]'
                     }`}>
@@ -542,12 +557,12 @@ export default function MapView() {
 
                   <div className="mt-4">
                     <Label htmlFor="photo" className="text-[#E6EDF3]">
-                      Proof Photo {selectedHabitat.status !== 'treated' && <span className="text-[#F85149]">*</span>}
+                      Proof Photo <span className="text-[#8B949E] text-xs font-normal">(optional)</span>
                     </Label>
                     <div className="text-xs text-[#8B949E] mt-1 mb-2">
-                      {selectedHabitat.status !== 'treated'
-                        ? 'Required before marking as treated'
-                        : 'Photo proof on file'}
+                      {selectedHabitat.proof_photo
+                        ? 'Photo proof on file'
+                        : 'Optional: attach a photo for verification.'}
                     </div>
                     <div className="mt-2">
                       <input
@@ -588,30 +603,26 @@ export default function MapView() {
                   </div>
                 </>
               ) : (
-                <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3 text-sm text-[#8B949E]">
-                  Saved prediction points are read-only on the field map. Use them for review and display selection, while operational follow-up remains on clustered targets.
+                <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-3 text-sm text-[#8B949E] space-y-2">
+                  <p>
+                    Saved prediction points and training seeds are read-only here. Operational follow-up uses
+                    clustered targets from the pipeline.
+                  </p>
+                  {isFieldWorker && (
+                    <p className="text-[#D29922] border border-[#D29922]/30 rounded-md px-2 py-2 bg-[#D29922]/5">
+                      <span className="font-medium text-[#E6EDF3]">Mark complete:</span> set{' '}
+                      <strong className="text-[#E6EDF3]">Display points</strong> to{' '}
+                      <strong className="text-[#E6EDF3]">Operational Targets</strong>, tap a site on the map, then use{' '}
+                      <strong className="text-[#E6EDF3]">Mark as Treated</strong> at the bottom of this panel (after
+                      Pending / In Progress if needed).
+                    </p>
+                  )}
                 </div>
               )}
             </div>
           </div>
         )}
 
-        {/* Photo required dialog */}
-        <AlertDialog open={showPhotoRequiredDialog} onOpenChange={setShowPhotoRequiredDialog}>
-          <AlertDialogContent className="bg-[#161B22] border-[#30363D]">
-            <AlertDialogHeader>
-              <AlertDialogTitle className="text-[#E6EDF3]">Photo Required</AlertDialogTitle>
-              <AlertDialogDescription className="text-[#8B949E]">
-                A proof photo of the covered habitat is required before marking this habitat as treated. Please upload a photo first.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel className="bg-[#30363D] text-[#E6EDF3] border-[#30363D] hover:bg-[#30363D]/80">
-                OK
-              </AlertDialogCancel>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
       </div>
     </div>
   );

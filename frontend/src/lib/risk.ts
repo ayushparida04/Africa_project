@@ -1,7 +1,9 @@
 export type RiskLevel = 'none' | 'medium' | 'high';
 
+/** Below this normalized probability (0–1), risk is treated as none (green). */
 export const NO_RISK_MAX = 0.4;
-export const MEDIUM_RISK_MAX = 0.7;
+/** Above this normalized probability, risk is high (red). Between NO_RISK_MAX and this is medium (amber). */
+export const HIGH_RISK_MIN = 0.5;
 
 export function normalizeProbability(probability: number): number {
   const raw = Number.isFinite(probability) ? probability : 0;
@@ -11,9 +13,9 @@ export function normalizeProbability(probability: number): number {
 
 export function getRiskLevel(probability: number): RiskLevel {
   const normalized = normalizeProbability(probability);
+  if (normalized > HIGH_RISK_MIN) return 'high';
   if (normalized < NO_RISK_MAX) return 'none';
-  if (normalized <= MEDIUM_RISK_MAX) return 'medium';
-  return 'high';
+  return 'medium';
 }
 
 export function formatProbability(probability: number): string {

@@ -36,13 +36,18 @@ export interface GroundTruthPoint {
   notes: string;
   submitted_by: string;
   created_at: string;
+  /** When false, point is kept but excluded from pipeline / GEE / SAM runs. */
+  use_in_model?: boolean;
 }
 
 export interface PipelineRun {
   run_id: string;
   timestamp: string;
   status: 'completed' | 'running' | 'failed';
+  /** Legacy UI field; prefer `seed_count` for training seeds. */
   tiles: number;
+  /** Seeds used when this run row was recorded from a real pipeline execution. */
+  seed_count?: number;
   duration_seconds: number;
   model_used?: string;
   targets_generated?: number;
@@ -474,6 +479,7 @@ export const mockGroundTruthPoints: GroundTruthPoint[] = [
     notes: 'Confirmed breeding site',
     submitted_by: 'Dr. James Kamau',
     created_at: '2026-02-15T10:30:00Z',
+    use_in_model: true,
   },
   {
     id: 'GT-002',
@@ -484,6 +490,7 @@ export const mockGroundTruthPoints: GroundTruthPoint[] = [
     notes: 'Active larvae observed',
     submitted_by: 'Dr. James Kamau',
     created_at: '2026-02-16T14:20:00Z',
+    use_in_model: true,
   },
   {
     id: 'GT-003',
@@ -494,6 +501,7 @@ export const mockGroundTruthPoints: GroundTruthPoint[] = [
     notes: 'False positive from satellite imagery',
     submitted_by: 'Sarah Omondi',
     created_at: '2026-02-17T09:15:00Z',
+    use_in_model: true,
   },
   {
     id: 'GT-004',
@@ -504,6 +512,7 @@ export const mockGroundTruthPoints: GroundTruthPoint[] = [
     notes: 'Large stagnant pool',
     submitted_by: 'Dr. James Kamau',
     created_at: '2026-02-18T11:45:00Z',
+    use_in_model: true,
   },
   {
     id: 'GT-005',
@@ -514,6 +523,7 @@ export const mockGroundTruthPoints: GroundTruthPoint[] = [
     notes: 'Temporary puddle, dried out',
     submitted_by: 'Sarah Omondi',
     created_at: '2026-02-19T16:00:00Z',
+    use_in_model: true,
   },
   {
     id: 'GT-006',
@@ -524,6 +534,7 @@ export const mockGroundTruthPoints: GroundTruthPoint[] = [
     notes: 'Irrigation channel',
     submitted_by: 'Dr. James Kamau',
     created_at: '2026-02-20T08:30:00Z',
+    use_in_model: true,
   },
 ];
 

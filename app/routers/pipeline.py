@@ -1,18 +1,21 @@
+import json
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from geoalchemy2.elements import WKTElement
 from sqlalchemy.orm import Session
 
-from ..config import GEE_PROJECT_ID
+from ..config import GEE_PROJECT_ID, TARGET_HIGH_RISK_MIN
 from ..database import get_db
 from ..models import PipelineRun, PredictionPoint, Seed, Target
-from ..schemas import GEEPipelineRequest, SeedFeatureCollection
+from ..schemas import GEEPipelineRequest, RegionSelector, SeedFeatureCollection
 from ..services.clustering import cluster_high_risk
 from ..services.feature_extractor import extract_features
 from ..services.gee_engine import AedesEngine
+from ..services.metrics import evaluate_deterministic, evaluate_random_forest_cv
 from ..services.model_service import score_deterministic, score_with_random_forest
 from ..services.sam_engine import REFERENCE_POLYGONS, run_sam_detection
 
@@ -21,24 +24,114 @@ GEE_JOBS: dict[str, dict[str, str | int]] = {}
 logger = logging.getLogger(__name__)
 
 
+def _compute_seed_metrics(
+    seeds: list[Seed], model_used: str
+) -> dict[str, Any] | None:
+    """Compute confusion matrix on the labelled seed set for the given model.
+
+    Uses local features as a labelled validation set since the user-supplied
+    seeds are the only ground truth available. RF paths use stratified k-fold
+    cross validation to avoid optimistic in-sample scoring; deterministic paths
+    score every seed directly.
+    """
+    if not seeds:
+        return None
+
+    feature_rows = extract_features(seeds)
+    labels = [int(seed.label) for seed in seeds]
+
+    try:
+        if model_used in ("random_forest", "gee_random_forest"):
+            return evaluate_random_forest_cv(
+                feature_rows, labels, decision_threshold=0.5
+            )
+        return evaluate_deterministic(
+            feature_rows, labels, decision_threshold=TARGET_HIGH_RISK_MIN
+        )
+    except Exception:  # pragma: no cover - never block a run on metric errors
+        logger.exception("Failed to compute seed metrics for %s", model_used)
+        return None
+
+
+def _format_metrics_note(metrics: dict[str, Any] | None) -> str:
+    if not metrics:
+        return ""
+    precision = metrics.get("precision", 0.0)
+    recall = metrics.get("recall", 0.0)
+    return (
+        f" • metrics: precision={precision:.2f}, recall={recall:.2f}, "
+        f"TP={metrics.get('tp')}, FP={metrics.get('fp')}, "
+        f"TN={metrics.get('tn')}, FN={metrics.get('fn')}"
+    )
+
+
+def _seeds_for_model(db: Session) -> list[Seed]:
+    """Training seeds that are enabled for pipeline / GEE / SAM model runs."""
+    return db.query(Seed).filter_by(use_in_model=True).all()
+
+
+def _sam_reference_polygons(
+    db: Session, region: RegionSelector
+) -> tuple[list[list[list[float]]], list[Seed]]:
+    """Closed rings for SAM; raises HTTPException if no seeds and no regional fallback."""
+    buffer_deg = 0.0005  # degrees ≈ 55 m at the equator
+    pos_seeds = db.query(Seed).filter_by(label=1, use_in_model=True).all()
+    if pos_seeds:
+        ref_polygons = [
+            [
+                [s.longitude - buffer_deg, s.latitude - buffer_deg],
+                [s.longitude + buffer_deg, s.latitude - buffer_deg],
+                [s.longitude + buffer_deg, s.latitude + buffer_deg],
+                [s.longitude - buffer_deg, s.latitude + buffer_deg],
+                [s.longitude - buffer_deg, s.latitude - buffer_deg],
+            ]
+            for s in pos_seeds
+        ]
+        logger.info(
+            "SAM: using %d confirmed habitat seeds as reference polygons",
+            len(pos_seeds),
+        )
+        return ref_polygons, pos_seeds
+
+    region_name = region.district or region.state or ""
+    ref_polygons = REFERENCE_POLYGONS.get(region_name)
+    if not ref_polygons:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "No ground truth data found and no fallback polygons configured "
+                f"for '{region_name}'. Upload at least one confirmed habitat point."
+            ),
+        )
+    logger.info(
+        "SAM: no seeds found, using hardcoded fallback polygons for %s",
+        region_name,
+    )
+    return ref_polygons, []
+
+
 @router.post("/pipeline/ingest")
 def ingest_features(db: Session = Depends(get_db)):
-    seeds = db.query(Seed).all()
+    seeds = _seeds_for_model(db)
     extracted = extract_features(seeds)
     return {"seeds_processed": len(extracted), "status": "complete"}
 
 
 @router.post("/pipeline/trigger")
 def trigger_pipeline(db: Session = Depends(get_db)):
-    seeds = db.query(Seed).all()
+    seeds = _seeds_for_model(db)
     seed_count = len(seeds)
+    logger.info(
+        "Local pipeline trigger: %d seeds enabled for model (need >50 for RF)",
+        seed_count,
+    )
     if seed_count == 0:
         run = PipelineRun(
             model_used="deterministic",
             seed_count=0,
             targets_generated=0,
             status="failed",
-            notes="No seed data available",
+            notes="No seeds enabled for model runs. Enable 'Use in model' on training points or add seeds.",
         )
         db.add(run)
         db.commit()
@@ -63,7 +156,7 @@ def trigger_pipeline(db: Session = Depends(get_db)):
                 "score": score,
             }
             for seed, score in zip(seeds, scores, strict=False)
-            if score >= 50
+            if score >= TARGET_HIGH_RISK_MIN
         ]
         model_used = "random_forest"
     else:
@@ -100,12 +193,14 @@ def trigger_pipeline(db: Session = Depends(get_db)):
         db.add_all(targets)
         db.commit()
 
+    metrics = _compute_seed_metrics(seeds, model_used)
     run = PipelineRun(
         model_used=model_used,
         seed_count=seed_count,
         targets_generated=len(targets),
         status="success",
-        notes=None,
+        notes=_format_metrics_note(metrics).strip(" •") or None,
+        metrics=json.dumps(metrics) if metrics else None,
     )
     db.add(run)
     db.commit()
@@ -115,6 +210,7 @@ def trigger_pipeline(db: Session = Depends(get_db)):
         "seed_count": seed_count,
         "targets_generated": len(targets),
         "run_id": str(run.id),
+        "metrics": metrics,
     }
 
 
@@ -127,7 +223,7 @@ def trigger_gee_pipeline(
             status_code=400, detail="GEE_PROJECT_ID is not configured."
         )
 
-    seeds = db.query(Seed).all()
+    seeds = _seeds_for_model(db)
     seed_count = len(seeds)
 
     if seed_count < 50:
@@ -222,7 +318,7 @@ def trigger_gee_pipeline(
                         if score_range > 0
                         else 0.0
                     )
-                    if normalized_score >= 35:
+                    if normalized_score >= TARGET_HIGH_RISK_MIN:
                         high_risk_points.append({
                             **point,
                             "raw_score": point["score"],
@@ -238,13 +334,30 @@ def trigger_gee_pipeline(
                 )
                 normalized_risk_map = engine.normalize_risk_map(risk_map, roi, scale=10)
                 high_risk_points = engine.extract_high_risk_points(
-                    normalized_risk_map, roi, threshold=35, scale=10, max_points=5000
+                    normalized_risk_map, roi, threshold=TARGET_HIGH_RISK_MIN, scale=10, max_points=5000
                 )
         else:
-            model_used = "gee_threshold"
-            threshold_risk_map = engine.build_threshold_risk_map(target_stack, roi)
-            high_risk_points = engine.extract_high_risk_points(
-                threshold_risk_map, roi, threshold=50, scale=10, max_points=5000
+            model_used = "sam_deterministic"
+            if region.bbox is not None:
+                sam_bbox = list(region.bbox)
+            else:
+                bounds_info = engine.roi_to_geometry(roi).bounds().getInfo()
+                ring = bounds_info["coordinates"][0]
+                lons = [c[0] for c in ring]
+                lats = [c[1] for c in ring]
+                sam_bbox = [min(lons), min(lats), max(lons), max(lats)]
+            ref_polygons, _pos_sam = _sam_reference_polygons(db, region)
+            is_florida = (
+                (region.state or "").lower() == "florida"
+                or (region.district or "").lower() == "florida"
+            )
+            high_risk_points = run_sam_detection(
+                bbox=sam_bbox,
+                reference_polygons=ref_polygons,
+                similarity_threshold=0.50 if is_florida else 0.75,
+                max_points=10000 if is_florida else 1000,
+                scale=10,
+                exclude_permanent_water=True,
             )
     except HTTPException:
         raise
@@ -259,19 +372,30 @@ def trigger_gee_pipeline(
             detail=f"Earth Engine processing failed: {exc}",
         ) from exc
 
-    clusters = cluster_high_risk(high_risk_points, radius_meters=300, min_samples=3)
+    clusters = cluster_high_risk(
+        high_risk_points,
+        radius_meters=300,
+        min_samples=3
+        if model_used in ("random_forest", "gee_random_forest")
+        else 1,
+    )
+
+    metrics = _compute_seed_metrics(seeds, model_used)
+    notes_summary = (
+        f"GEE {model_used} pipeline ({region.country}"
+        f"{', ' + region.state if region.state else ''}"
+        f"{', ' + region.district if region.district else ''}): "
+        f"{len(high_risk_points)} high-risk pixels → {len(clusters)} targets"
+        f"{_format_metrics_note(metrics)}"
+    )
 
     run = PipelineRun(
         model_used=model_used,
         seed_count=seed_count,
         targets_generated=len(clusters),
         status="success",
-        notes=(
-            f"GEE {model_used} pipeline ({region.country}"
-            f"{', ' + region.state if region.state else ''}"
-            f"{', ' + region.district if region.district else ''}): "
-            f"{len(high_risk_points)} high-risk pixels → {len(clusters)} targets"
-        ),
+        notes=notes_summary,
+        metrics=json.dumps(metrics) if metrics else None,
     )
     db.add(run)
     db.commit()
@@ -384,6 +508,7 @@ def trigger_gee_pipeline(
         "high_risk_pixels": len(high_risk_points),
         "targets_generated": len(targets),
         "job_id": job_id,
+        "metrics": metrics,
         "geojson": {
             "type": "FeatureCollection",
             "features": geojson_features,
@@ -430,41 +555,9 @@ def trigger_sam_pipeline(
             detail="A bounding box (bbox) is required for SAM analysis.",
         )
 
-    # ── Build reference polygons from confirmed habitat seeds (label=1) ───────
-    # Each point seed becomes a ~100 m × 100 m polygon box, matching the
-    # habitat_polygons format expected by compute_mean_signature_across_polygons.
-    BUFFER = 0.0005   # degrees ≈ 55 m at the equator
-    pos_seeds = db.query(Seed).filter(Seed.label == 1).all()
-    all_seeds = db.query(Seed).all()
-    seed_count = len(all_seeds)
-
-    if pos_seeds:
-        ref_polygons = [
-            [
-                [s.longitude - BUFFER, s.latitude - BUFFER],
-                [s.longitude + BUFFER, s.latitude - BUFFER],
-                [s.longitude + BUFFER, s.latitude + BUFFER],
-                [s.longitude - BUFFER, s.latitude + BUFFER],
-                [s.longitude - BUFFER, s.latitude - BUFFER],   # close ring
-            ]
-            for s in pos_seeds
-        ]
-        logger.info(
-            "SAM: using %d confirmed habitat seeds as reference polygons", len(pos_seeds)
-        )
-    else:
-        # No seeds at all — fall back to hardcoded region polygons
-        region_name  = region.district or region.state or ""
-        ref_polygons = REFERENCE_POLYGONS.get(region_name)
-        if not ref_polygons:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "No ground truth data found and no fallback polygons configured "
-                    f"for '{region_name}'. Upload at least one confirmed habitat point."
-                ),
-            )
-        logger.info("SAM: no seeds found, using hardcoded fallback polygons for %s", region_name)
+    model_seeds = _seeds_for_model(db)
+    seed_count = len(model_seeds)
+    ref_polygons, pos_seeds = _sam_reference_polygons(db, region)
 
     # ── Run SAM detection ─────────────────────────────────────────────────────
     try:
@@ -494,19 +587,23 @@ def trigger_sam_pipeline(
 
     clusters = cluster_high_risk(high_risk_points, radius_meters=300, min_samples=1)
 
-    # ── Persist run ───────────────────────────────────────────────────────────
+    metrics = _compute_seed_metrics(model_seeds, "sam_deterministic")
+    sam_notes = (
+        f"SAM deterministic pipeline ({region.country}"
+        f"{', ' + region.state if region.state else ''}"
+        f"{', ' + region.district if region.district else ''}): "
+        f"{len(pos_seeds)} reference habitats → "
+        f"{len(high_risk_points)} detections → {len(clusters)} clusters"
+        f"{_format_metrics_note(metrics)}"
+    )
+
     run = PipelineRun(
         model_used="sam_deterministic",
         seed_count=seed_count,
         targets_generated=len(clusters),
         status="success",
-        notes=(
-            f"SAM deterministic pipeline ({region.country}"
-            f"{', ' + region.state if region.state else ''}"
-            f"{', ' + region.district if region.district else ''}): "
-            f"{len(pos_seeds)} reference habitats → "
-            f"{len(high_risk_points)} detections → {len(clusters)} clusters"
-        ),
+        notes=sam_notes,
+        metrics=json.dumps(metrics) if metrics else None,
     )
     db.add(run)
     db.commit()
@@ -611,6 +708,7 @@ def trigger_sam_pipeline(
         "high_risk_pixels": len(high_risk_points),
         "targets_generated": len(clusters),
         "job_id": job_id,
+        "metrics": metrics,
         "geojson": {
             "type": "FeatureCollection",
             "features": geojson_features,

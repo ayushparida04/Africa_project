@@ -1,3 +1,5 @@
+import json
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -5,15 +7,27 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import PipelineRun, PredictionPoint, Seed, Target
 
+
+def _decode_metrics(raw: str | None) -> dict | None:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 router = APIRouter(tags=["admin"])
 
 
 @router.get("/admin/stats")
 def admin_stats(db: Session = Depends(get_db)):
-    seeds = db.query(Seed).all()
-    total_seeds = len(seeds)
-    positive_seeds = len([s for s in seeds if s.label == 1])
-    negative_seeds = len([s for s in seeds if s.label == 0])
+    all_seeds = db.query(Seed).all()
+    total_seeds = len(all_seeds)
+    model_seeds = [s for s in all_seeds if s.use_in_model]
+    seeds_enabled_for_model = len(model_seeds)
+    positive_seeds = len([s for s in model_seeds if s.label == 1])
+    negative_seeds = len([s for s in model_seeds if s.label == 0])
 
     targets = db.query(Target).all()
     total_targets = len(targets)
@@ -50,6 +64,7 @@ def admin_stats(db: Session = Depends(get_db)):
             "targets_generated": run.targets_generated,
             "status": run.status,
             "notes": run.notes,
+            "metrics": _decode_metrics(run.metrics),
         }
         for run in pipeline_runs
     ]
@@ -71,10 +86,12 @@ def admin_stats(db: Session = Depends(get_db)):
             sum(t.priority_score for t in targets) / len(targets), 3
         )
 
-    model_mode = "random_forest" if total_seeds > 50 else "deterministic"
+    model_mode = "random_forest" if seeds_enabled_for_model > 50 else "deterministic"
 
     return {
         "total_seeds": total_seeds,
+        "seeds_enabled_for_model": seeds_enabled_for_model,
+        "seeds_disabled_for_model": total_seeds - seeds_enabled_for_model,
         "positive_seeds": positive_seeds,
         "negative_seeds": negative_seeds,
         "total_targets": total_targets,

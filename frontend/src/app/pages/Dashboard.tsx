@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router';
 import { LayoutDashboard, Database, ChevronDown, ChevronUp, Image as ImageIcon, Play, Loader2, FlaskConical, Crosshair, Satellite } from 'lucide-react';
 import Navbar from '../components/Navbar';
@@ -10,6 +10,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Habitat } from '../../lib/mockData';
 import { loadHabitats } from '../../lib/habitatStore';
 import { fetchAdminStats, triggerGEEPipeline, type AdminStats, type GEEPipelineResult } from '../../lib/api';
+import { HABITATS_SYNC_CHANNEL } from '../../lib/habitatSync';
+import { writeLastPipelineRegion } from '../../lib/lastPipelineRegion';
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -39,7 +41,13 @@ export default function Dashboard() {
         bbox: selectedRegion.bbox,
       });
       setAnalysisResult(result);
-      refreshData();
+      writeLastPipelineRegion({
+        country: selectedRegion.country,
+        state: selectedRegion.state,
+        district: selectedRegion.district,
+        bbox: selectedRegion.bbox,
+      });
+      void refreshData();
     } catch (err: any) {
       setAnalysisError(err?.message || 'Analysis failed');
     } finally {
@@ -56,8 +64,9 @@ export default function Dashboard() {
 
 
 
-  const refreshData = async () => {
-    setLoading(true);
+  const refreshData = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (!silent) setLoading(true);
     try {
       const [freshHabitats] = await Promise.all([
         loadHabitats(),
@@ -66,15 +75,50 @@ export default function Dashboard() {
       setHabitats(freshHabitats);
     } finally {
       setLastUpdated(new Date());
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    refreshData();
-    const interval = setInterval(refreshData, 5 * 60 * 1000);
-    return () => clearInterval(interval);
-  }, []);
+    void refreshData();
+
+    const pollMs = 5000;
+    const interval = setInterval(() => {
+      void refreshData({ silent: true });
+    }, pollMs);
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshData({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    const onHabitatsChanged = () => {
+      void refreshData({ silent: true });
+    };
+    window.addEventListener('habitats-changed', onHabitatsChanged);
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel(HABITATS_SYNC_CHANNEL);
+        bc.addEventListener('message', onHabitatsChanged);
+      } catch {
+        bc = null;
+      }
+    }
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('habitats-changed', onHabitatsChanged);
+      if (bc) {
+        bc.removeEventListener('message', onHabitatsChanged);
+        bc.close();
+      }
+    };
+  }, [refreshData]);
 
   const filteredHabitats = habitats.filter((h) => {
     if (filterStatus === 'all') return true;
@@ -256,7 +300,7 @@ export default function Dashboard() {
           </Card>
 
           {/* Stats cards - Row 2: Model & Data */}
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 gap-4">
             <Card className="bg-[#161B22] border-[#30363D]">
               <CardHeader className="pb-2">
                 <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider flex items-center gap-1">
@@ -268,38 +312,14 @@ export default function Dashboard() {
                 {apiStats && (
                   <div className="text-xs text-[#8B949E] mt-1">
                     {apiStats.positive_seeds} positive &middot; {apiStats.negative_seeds} negative
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">Precision</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-semibold text-[#E6EDF3]">
-                  {apiStats?.precision ? `${Math.round(apiStats.precision * 100)}%` : '--'}
-                </div>
-                {apiStats && (
-                  <div className="text-xs text-[#8B949E] mt-1">
-                    Model evaluation metric
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card className="bg-[#161B22] border-[#30363D]">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-[#8B949E] uppercase tracking-wider">Recall</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-semibold text-[#E6EDF3]">
-                  {apiStats?.recall ? `${Math.round(apiStats.recall * 100)}%` : '--'}
-                </div>
-                {apiStats && (
-                  <div className="text-xs text-[#8B949E] mt-1">
-                    Model evaluation metric
+                    {typeof apiStats.seeds_enabled_for_model === 'number' && (
+                      <span className="block mt-0.5">
+                        {apiStats.seeds_enabled_for_model} enabled for runs
+                        {apiStats.total_seeds !== apiStats.seeds_enabled_for_model
+                          ? ` (${apiStats.total_seeds} stored)`
+                          : ''}
+                      </span>
+                    )}
                   </div>
                 )}
               </CardContent>
@@ -316,8 +336,8 @@ export default function Dashboard() {
                 {apiStats && (
                   <div className="text-xs text-[#8B949E] mt-1">
                     {apiStats.model_mode === 'random_forest'
-                      ? `${apiStats.total_seeds} seeds (>50 threshold)`
-                      : `${apiStats.total_seeds} seeds (need >50 for RF)`}
+                      ? `${apiStats.seeds_enabled_for_model ?? apiStats.total_seeds} enabled seeds (>50 threshold)`
+                      : `${apiStats.seeds_enabled_for_model ?? apiStats.total_seeds} enabled seeds (need >50 for RF)`}
                   </div>
                 )}
               </CardContent>
@@ -466,9 +486,9 @@ export default function Dashboard() {
                               {habitat.coordinates?.lat?.toFixed?.(4) ?? 'N/A'}, {habitat.coordinates?.lng?.toFixed?.(4) ?? 'N/A'}
                             </TableCell>
                             <TableCell>
-                              <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${habitat.probability >= 85
+                              <span className={`inline-block px-2 py-1 rounded text-xs font-semibold ${habitat.probability > 50
                                 ? 'bg-[#F85149]/20 text-[#F85149]'
-                                : habitat.probability >= 40
+                                : habitat.probability > 0
                                   ? 'bg-[#D29922]/20 text-[#D29922]'
                                   : 'bg-[#3FB950]/20 text-[#3FB950]'
                                 }`}>

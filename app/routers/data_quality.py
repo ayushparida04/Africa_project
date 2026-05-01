@@ -25,7 +25,7 @@ EARLIEST_SUPPORTED_MODEL_DATE = date(2017, 1, 1)
 
 
 def _model_date_window(db) -> dict[str, Any]:
-    seeds = db.query(Seed).all()
+    seeds = db.query(Seed).filter_by(use_in_model=True).all()
     seed_dates = [seed.date_found for seed in seeds if seed.date_found]
     min_seed_date = min(seed_dates) if seed_dates else None
     max_seed_date = max(seed_dates) if seed_dates else None
