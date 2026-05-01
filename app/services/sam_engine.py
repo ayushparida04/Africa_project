@@ -107,7 +107,7 @@ def _calculate_indices(image: Any) -> Any:
 def _build_sentinel_composite(region: Any, start_date: str, end_date: str) -> Any:
     """Build the Sentinel-2 composite used by SAM for a specific region."""
     sentinel = (
-        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        ee.ImageCollection("COPERNICUS/S2_SR")
         .filterBounds(region)
         .filterDate(start_date, end_date)
         .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 10))
@@ -116,7 +116,7 @@ def _build_sentinel_composite(region: Any, start_date: str, end_date: str) -> An
     # Fall back to relaxed cloud filter if no scenes pass the strict one.
     if sentinel.size().getInfo() == 0:
         sentinel = (
-            ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+            ee.ImageCollection("COPERNICUS/S2_SR")
             .filterBounds(region)
             .filterDate(start_date, end_date)
             .select(["B2", "B3", "B4", "B8", "B11"])

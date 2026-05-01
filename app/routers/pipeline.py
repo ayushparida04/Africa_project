@@ -225,10 +225,14 @@ def trigger_gee_pipeline(
 
     seeds = _seeds_for_model(db)
     seed_count = len(seeds)
-    logger.info(
-        "GEE pipeline: %d seeds enabled for model (>50 RF, ≤50 SAM)",
-        seed_count,
-    )
+
+    if seed_count < 50:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Not enough training data for Random Forest ({seed_count} seeds). "
+                   "Need at least 50. Use the SAM deterministic model instead.",
+        )
+
     pos_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 1]
     neg_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 0]
 
