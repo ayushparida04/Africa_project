@@ -104,6 +104,56 @@ def _calculate_indices(image: Any) -> Any:
     return image.addBands([ndwi, ndvi, mndwi])
 
 
+def _build_s1_water_mask(region: Any, start_date: str, end_date: str) -> Any:
+    """Sentinel-1 VV backscatter mask: low VV (<-10 dB) indicates water/wet surfaces."""
+    try:
+        s1 = (
+            ee.ImageCollection("COPERNICUS/S1_GRD")
+            .filterBounds(region)
+            .filterDate(start_date, end_date)
+            .filter(ee.Filter.eq("instrumentMode", "IW"))
+            .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
+            .select("VV")
+        )
+        if s1.size().getInfo() == 0:
+            return None
+        return s1.median().lt(-10)
+    except Exception:
+        return None
+
+
+def _build_smap_moisture_mask(region: Any, start_date: str, end_date: str) -> Any:
+    """SMAP soil moisture mask: SSM > 5 mm indicates wet conditions."""
+    try:
+        smap = (
+            ee.ImageCollection("NASA_USDA/HSL/SMAP10KM_soil_moisture")
+            .filterBounds(region)
+            .filterDate(start_date, end_date)
+            .select("ssm")
+        )
+        if smap.size().getInfo() == 0:
+            return None
+        return smap.mean().gt(5)
+    except Exception:
+        return None
+
+
+def _build_chirps_rainfall_mask(region: Any, start_date: str, end_date: str) -> Any:
+    """CHIRPS rainfall mask: mean > 1 mm/day indicates seasonally wet area."""
+    try:
+        chirps = (
+            ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY")
+            .filterBounds(region)
+            .filterDate(start_date, end_date)
+            .select("precipitation")
+        )
+        if chirps.size().getInfo() == 0:
+            return None
+        return chirps.mean().gt(1)
+    except Exception:
+        return None
+
+
 def _build_sentinel_composite(region: Any, start_date: str, end_date: str) -> Any:
     """Build the Sentinel-2 composite used by SAM for a specific region."""
     sentinel = (
@@ -219,19 +269,14 @@ def run_sam_detection(
 
     west, south, east, north = bbox
     full_roi = ee.Geometry.Rectangle([float(west), float(south), float(east), float(north)])
-    reference_roi = ee.FeatureCollection([
-        ee.Feature(ee.Geometry.Polygon(p)) for p in reference_polygons
-    ]).geometry().bounds()
-
-    # Build separate composites: one over training references, one over target ROI.
-    reference_image = _build_sentinel_composite(reference_roi, start_date, end_date)
+    # One composite over the full ROI — signature and search must use the same
+    # image so spectral values are consistent and similarity scores are meaningful.
     target_image = _build_sentinel_composite(full_roi, start_date, end_date)
-    reference_indexed_image = _calculate_indices(reference_image)
     target_indexed_image = _calculate_indices(target_image)
 
     # ── Reference spectral signature ──────────────────────────────────────────
     reference_signature = _compute_mean_signature(
-        reference_indexed_image, reference_polygons
+        target_indexed_image, reference_polygons
     )
 
     # ── SAM similarity raster + threshold ─────────────────────────────────────
@@ -253,10 +298,24 @@ def run_sam_detection(
     mndwi        = target_indexed_image.select("mndwi")
     moist_mask   = mndwi.gt(-0.2)
 
+    # Broaden moisture signal with SMAP and CHIRPS where available (OR logic).
+    smap_mask = _build_smap_moisture_mask(full_roi, start_date, end_date)
+    if smap_mask is not None:
+        moist_mask = moist_mask.Or(smap_mask)
+    chirps_mask = _build_chirps_rainfall_mask(full_roi, start_date, end_date)
+    if chirps_mask is not None:
+        moist_mask = moist_mask.Or(chirps_mask)
+
     sam_mask      = similarity_raster.gte(thresh)
     combined_mask = sam_mask.And(moist_mask)
     if exclude_permanent_water:
         combined_mask = combined_mask.And(perm_water_mask)
+
+    # Sentinel-1 VV low-backscatter as an AND gate — confirms surface wetness.
+    s1_mask = _build_s1_water_mask(full_roi, start_date, end_date)
+    if s1_mask is not None:
+        combined_mask = combined_mask.And(s1_mask)
+
     masked_raster = similarity_raster.updateMask(combined_mask)
 
     # ── Sample detection points ───────────────────────────────────────────────
