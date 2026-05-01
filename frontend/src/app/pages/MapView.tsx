@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Search, Download, X, Upload } from 'lucide-react';
 import Navbar from '../components/Navbar';
 import HabitatMap from '../components/HabitatMap';
@@ -40,6 +40,7 @@ export default function MapView() {
   const [notes, setNotes] = useState('');
   const [uploadedPhoto, setUploadedPhoto] = useState<string | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
+  const effectivePointSource = isFieldWorker ? 'targets' : pointSource;
   const isEditableTarget = (habitat: Habitat | null): habitat is Habitat =>
     !!habitat &&
     habitat.source !== 'training_point' &&
@@ -61,6 +62,12 @@ export default function MapView() {
       setColorMode('status');
     }
   }, [isFieldWorker, colorMode]);
+
+  useEffect(() => {
+    if (isFieldWorker && pointSource !== 'targets') {
+      setPointSource('targets');
+    }
+  }, [isFieldWorker, pointSource]);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,11 +93,11 @@ export default function MapView() {
     const loadMapData = async () => {
       const nextHabitats: Habitat[] = [];
 
-      if (pointSource === 'targets' || pointSource === 'targets_and_raw') {
+      if (effectivePointSource === 'targets' || effectivePointSource === 'targets_and_raw') {
         nextHabitats.push(...await loadHabitats());
       }
 
-      if (pointSource === 'training_points') {
+      if (effectivePointSource === 'training_points') {
         const seeds = await fetchSeeds();
         nextHabitats.push(
           ...seeds.map((seed) => ({
@@ -112,15 +119,15 @@ export default function MapView() {
         selectedRunId || predictionRuns[0]?.run_id;
       if (
         resolvedRunId &&
-        (pointSource === 'raw_predictions' ||
-          pointSource === 'clustered_predictions' ||
-          pointSource === 'targets_and_raw')
+        (effectivePointSource === 'raw_predictions' ||
+          effectivePointSource === 'clustered_predictions' ||
+          effectivePointSource === 'targets_and_raw')
       ) {
         nextHabitats.push(
           ...await fetchPredictionHabitats({
             runId: resolvedRunId,
             pointKind:
-              pointSource === 'clustered_predictions'
+              effectivePointSource === 'clustered_predictions'
                 ? 'cluster_target'
                 : 'raw_prediction',
             runLabelById,
@@ -146,7 +153,7 @@ export default function MapView() {
     return () => {
       cancelled = true;
     };
-  }, [dataVersion, pointSource, predictionRuns, runLabelById, selectedRunId]);
+  }, [dataVersion, effectivePointSource, predictionRuns, runLabelById, selectedRunId]);
 
   useEffect(() => {
     const bump = () => setDataVersion((version) => version + 1);
@@ -172,8 +179,12 @@ export default function MapView() {
   useEffect(() => {
     const interval = setInterval(() => {
       // Poll for live updates from the API so status changes appear quickly.
+      // Skip background tabs to avoid needless re-renders and map churn.
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
       setDataVersion((version) => version + 1);
-    }, 5000);
+    }, 15000);
     return () => clearInterval(interval);
   }, []);
 
@@ -199,11 +210,11 @@ export default function MapView() {
     return result;
   }, [habitats, statusFilter, searchQuery, colorMode]);
 
-  const handleHabitatClick = (habitat: Habitat) => {
+  const handleHabitatClick = useCallback((habitat: Habitat) => {
     setSelectedHabitat(habitat);
     setNotes(habitat.notes);
     setUploadedPhoto(habitat.proof_photo || null);
-  };
+  }, []);
 
   const handleStatusChange = async (newStatus: Habitat['status']) => {
     if (!isEditableTarget(selectedHabitat)) return;
@@ -347,23 +358,35 @@ export default function MapView() {
               </SelectContent>
             </Select>
 
-            <Select value={pointSource} onValueChange={setPointSource}>
+            <Select
+              value={effectivePointSource}
+              onValueChange={setPointSource}
+              disabled={isFieldWorker}
+            >
               <SelectTrigger className="w-56 bg-[#0D1117] border-[#30363D] text-[#E6EDF3]">
                 <SelectValue placeholder="Display points" />
               </SelectTrigger>
               <SelectContent className="bg-[#161B22] border-[#30363D]">
                 <SelectItem value="targets">Operational Targets</SelectItem>
-                <SelectItem value="training_points">Training Points (Seeds)</SelectItem>
-                <SelectItem value="raw_predictions">Saved Raw Predictions</SelectItem>
-                <SelectItem value="clustered_predictions">Saved Clustered Predictions</SelectItem>
-                <SelectItem value="targets_and_raw">Targets + Raw Predictions</SelectItem>
+                {!isFieldWorker && (
+                  <SelectItem value="training_points">Training Points (Seeds)</SelectItem>
+                )}
+                {!isFieldWorker && (
+                  <SelectItem value="raw_predictions">Saved Raw Predictions</SelectItem>
+                )}
+                {!isFieldWorker && (
+                  <SelectItem value="clustered_predictions">Saved Clustered Predictions</SelectItem>
+                )}
+                {!isFieldWorker && (
+                  <SelectItem value="targets_and_raw">Targets + Raw Predictions</SelectItem>
+                )}
               </SelectContent>
             </Select>
 
             <Select
               value={selectedRunId}
               onValueChange={setSelectedRunId}
-              disabled={pointSource === 'targets' || predictionRuns.length === 0}
+              disabled={isFieldWorker || effectivePointSource === 'targets' || predictionRuns.length === 0}
             >
               <SelectTrigger className="w-72 bg-[#0D1117] border-[#30363D] text-[#E6EDF3]">
                 <SelectValue

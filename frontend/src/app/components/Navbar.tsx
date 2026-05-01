@@ -44,7 +44,7 @@ export default function Navbar() {
   };
 
   const navItems = [
-    { label: 'Home', path: roleHomePath, icon: Home, roles: ['field_worker', 'admin', 'pipeline_operator'] },
+    { label: 'Home', path: roleHomePath, icon: Home, roles: ['admin', 'pipeline_operator'] },
     { label: 'Map', path: '/map', icon: Map, roles: ['field_worker', 'admin', 'pipeline_operator'] },
     { label: 'Pipeline', path: '/pipeline', icon: Play, roles: ['admin', 'pipeline_operator'] },
     { label: 'Training Data', path: '/dashboard/training-data', icon: Database, roles: ['admin'] },

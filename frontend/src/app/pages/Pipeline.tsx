@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Play, Clock, CheckCircle, XCircle, Loader2, X, ExternalLink, Timer } from 'lucide-react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { Play, Clock, CheckCircle, XCircle, Loader2, X, ExternalLink } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import Navbar from '../components/Navbar';
@@ -53,12 +53,7 @@ export default function Pipeline() {
   const [isRunning, setIsRunning] = useState(false);
   const [currentStep, setCurrentStep] = useState<'ingest' | 'predict' | 'cluster' | null>(null);
   const [nextRunCountdown, setNextRunCountdown] = useState('');
-  /** Demo: simulated cron — counts down then runs the same flow as "Run Analysis". */
-  const [demoDurationSec, setDemoDurationSec] = useState(30);
-  const [demoRemainingSec, setDemoRemainingSec] = useState<number | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
-
-  const handleRunNowRef = useRef<() => Promise<void>>(async () => {});
 
   const [selectedRegion, setSelectedRegion] = useState<SelectedRegion | null>(null);
   const [lastResult, setLastResult] = useState<GEEPipelineResult | null>(null);
@@ -439,27 +434,6 @@ export default function Pipeline() {
     notifyHabitatsChanged();
   };
 
-  handleRunNowRef.current = handleRunNow;
-
-  useEffect(() => {
-    if (demoRemainingSec === null) return;
-    if (demoRemainingSec <= 0) {
-      setDemoRemainingSec(null);
-      void handleRunNowRef.current();
-      return;
-    }
-    const id = window.setTimeout(() => {
-      setDemoRemainingSec((s) => (s === null ? null : s - 1));
-    }, 1000);
-    return () => clearTimeout(id);
-  }, [demoRemainingSec]);
-
-  useEffect(() => {
-    if (isRunning && demoRemainingSec !== null) {
-      setDemoRemainingSec(null);
-    }
-  }, [isRunning, demoRemainingSec]);
-
   const getStepIcon = (status: PipelineRun['steps']['ingest']) => {
     switch (status) {
       case 'completed':
@@ -542,7 +516,7 @@ export default function Pipeline() {
             )}
             {!selectedRegion && savedRegion && (
               <p className="text-xs text-[#58A6FF]">
-                No area selected in the dropdowns — Run Analysis and the demo cron will use your last saved region:{' '}
+                No area selected in the dropdowns — Run Analysis will use your last saved region:{' '}
                 <span className="font-medium text-[#E6EDF3]">{regionLabel(savedRegion)}</span>
               </p>
             )}
@@ -1096,12 +1070,12 @@ export default function Pipeline() {
           </Card>
         )}
 
-        {/* Next scheduled run + demo cron simulation */}
+        {/* Next scheduled run */}
         <Card className="bg-[#161B22] border-[#30363D]">
           <CardHeader>
             <CardTitle className="text-[#E6EDF3]">Next Scheduled Run</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-6">
+          <CardContent>
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-sm text-[#8B949E] mb-1">Target Time</div>
@@ -1115,66 +1089,6 @@ export default function Pipeline() {
                 <div className="text-sm text-[#8B949E] mb-1">Countdown</div>
                 <div className="text-2xl font-mono font-semibold text-[#58A6FF]">{nextRunCountdown}</div>
               </div>
-            </div>
-
-            <div className="border-t border-[#30363D] pt-5 space-y-3">
-              <div className="flex items-center gap-2 text-[#E6EDF3] text-sm font-medium">
-                <Timer className="w-4 h-4 text-[#D29922]" />
-                Demo: simulated weekly cron
-              </div>
-              <p className="text-xs text-[#8B949E]">
-                Arm a short countdown; at zero the pipeline runs automatically using the{' '}
-                <span className="text-[#E6EDF3]">current dropdown region</span> if set, otherwise the{' '}
-                <span className="text-[#E6EDF3]">last saved region</span> (same as Monday 02:00 style jobs). If nothing
-                has ever been saved, the local seed-only pipeline runs instead.
-              </p>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="text-xs text-[#8B949E] flex items-center gap-2">
-                  Seconds
-                  <select
-                    className="bg-[#0D1117] border border-[#30363D] rounded px-2 py-1 text-[#E6EDF3] text-sm"
-                    value={demoDurationSec}
-                    disabled={demoRemainingSec !== null || isRunning}
-                    onChange={(e) => setDemoDurationSec(Number(e.target.value))}
-                  >
-                    <option value={15}>15</option>
-                    <option value={30}>30</option>
-                    <option value={60}>60</option>
-                    <option value={120}>120</option>
-                  </select>
-                </label>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="border-[#D29922] text-[#D29922] hover:bg-[#D29922]/10"
-                  disabled={isRunning || demoRemainingSec !== null}
-                  onClick={() => setDemoRemainingSec(demoDurationSec)}
-                >
-                  Start demo timer
-                </Button>
-                {demoRemainingSec !== null && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="text-[#8B949E]"
-                    onClick={() => setDemoRemainingSec(null)}
-                  >
-                    Cancel
-                  </Button>
-                )}
-              </div>
-              {demoRemainingSec !== null && (
-                <div className="rounded-lg border border-[#D29922]/40 bg-[#D29922]/10 px-4 py-3">
-                  <div className="text-xs text-[#8B949E] mb-1">Demo countdown (fires pipeline at 0)</div>
-                  <div className="text-3xl font-mono font-bold text-[#D29922] tabular-nums">
-                    {demoRemainingSec}s
-                  </div>
-                  <Progress
-                    value={((demoDurationSec - demoRemainingSec) / demoDurationSec) * 100}
-                    className="mt-2 h-2 bg-[#21262D]"
-                  />
-                </div>
-              )}
             </div>
           </CardContent>
         </Card>

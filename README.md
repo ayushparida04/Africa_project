@@ -174,3 +174,9 @@ pytest
 - **Database connection errors:** Wait for PostGIS to finish starting; ensure `DATABASE_URL` host is `db` (Compose) or `localhost` (local API).
 
 For API behavior and routes, use **http://localhost:8000/docs** while the backend is running.
+
+---
+
+## 9. Deployment
+
+For production deployment requirements and a full pre-go-live checklist, see `DEPLOYMENT.md`.

@@ -30,7 +30,7 @@ def ingest_features(db: Session = Depends(get_db)):
 
 @router.post("/pipeline/trigger")
 def trigger_pipeline(db: Session = Depends(get_db)):
-    seeds = db.query(Seed).all()
+    seeds = db.query(Seed).filter_by(use_in_model=True).all()
     seed_count = len(seeds)
     if seed_count == 0:
         run = PipelineRun(
@@ -127,7 +127,7 @@ def trigger_gee_pipeline(
             status_code=400, detail="GEE_PROJECT_ID is not configured."
         )
 
-    seeds = db.query(Seed).all()
+    seeds = db.query(Seed).filter_by(use_in_model=True).all()
     seed_count = len(seeds)
     pos_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 1]
     neg_coords = [[s.longitude, s.latitude] for s in seeds if s.label == 0]
@@ -432,8 +432,12 @@ def trigger_sam_pipeline(
     # Each point seed becomes a ~100 m × 100 m polygon box, matching the
     # habitat_polygons format expected by compute_mean_signature_across_polygons.
     BUFFER = 0.0005   # degrees ≈ 55 m at the equator
-    pos_seeds = db.query(Seed).filter(Seed.label == 1).all()
-    all_seeds = db.query(Seed).all()
+    pos_seeds = (
+        db.query(Seed)
+        .filter_by(use_in_model=True, label=1)
+        .all()
+    )
+    all_seeds = db.query(Seed).filter_by(use_in_model=True).all()
     seed_count = len(all_seeds)
 
     if pos_seeds:

@@ -21,6 +21,7 @@ export default function HabitatMap({
   const mapRef = useRef<L.Map | null>(null);
   const markersRef = useRef<Map<string, L.CircleMarker>>(new Map());
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastBoundsSignatureRef = useRef<string>('');
   
   // Initialize map
   useEffect(() => {
@@ -98,14 +99,22 @@ export default function HabitatMap({
     });
 
     if (habitats.length > 0) {
-      const bounds = L.latLngBounds(
-        habitats.map((habitat) => [habitat.coordinates.lat, habitat.coordinates.lng] as [number, number]),
-      );
-      map.fitBounds(bounds.pad(0.2), {
-        padding: [24, 24],
-        maxZoom: 14,
-        animate: false,
-      });
+      const boundsSignature = habitats
+        .map((habitat) => `${habitat.id}:${habitat.coordinates.lat.toFixed(5)},${habitat.coordinates.lng.toFixed(5)}`)
+        .sort()
+        .join('|');
+      // Only auto-fit when the displayed point set materially changes.
+      if (boundsSignature !== lastBoundsSignatureRef.current) {
+        const bounds = L.latLngBounds(
+          habitats.map((habitat) => [habitat.coordinates.lat, habitat.coordinates.lng] as [number, number]),
+        );
+        map.fitBounds(bounds.pad(0.2), {
+          padding: [24, 24],
+          maxZoom: 14,
+          animate: false,
+        });
+        lastBoundsSignatureRef.current = boundsSignature;
+      }
     }
   }, [habitats, onHabitatClick, colorMode]);
   
