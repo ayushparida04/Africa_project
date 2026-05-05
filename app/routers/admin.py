@@ -1,11 +1,19 @@
 import json
+from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ..auth_dependencies import require_roles
 from ..database import get_db
-from ..models import PipelineRun, PredictionPoint, Seed, Target
+from ..models import PipelineRun, PredictionPoint, Seed, Target, UserAccount
+from ..schemas import (
+    AdminCreateUserRequest,
+    AdminUpdateTeamRequest,
+    AdminUserResponse,
+)
+from ..security import hash_password
 
 
 def _decode_metrics(raw: str | None) -> dict | None:
@@ -21,7 +29,10 @@ router = APIRouter(tags=["admin"])
 
 
 @router.get("/admin/stats")
-def admin_stats(db: Session = Depends(get_db)):
+def admin_stats(
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
+):
     all_seeds = db.query(Seed).all()
     total_seeds = len(all_seeds)
     model_seeds = [s for s in all_seeds if s.use_in_model]
@@ -104,3 +115,69 @@ def admin_stats(db: Session = Depends(get_db)):
         "last_pipeline_run": last_pipeline_run,
         "model_mode": model_mode,
     }
+
+
+@router.get("/admin/users", response_model=list[AdminUserResponse])
+def list_users(
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
+):
+    users = db.query(UserAccount).order_by(UserAccount.created_at.desc()).all()
+    return users
+
+
+@router.post("/admin/users", response_model=AdminUserResponse, status_code=201)
+def create_user(
+    payload: AdminCreateUserRequest,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
+):
+    email = payload.email.strip().lower()
+    existing = db.query(UserAccount).filter_by(email=email).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="A user with this email already exists.")
+    user = UserAccount(
+        email=email,
+        password_hash=hash_password(payload.password),
+        role=payload.role,
+        full_name=payload.full_name,
+        team_name=payload.team_name,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.patch("/admin/users/{user_id}/team", response_model=AdminUserResponse)
+def update_user_team(
+    user_id: UUID,
+    payload: AdminUpdateTeamRequest,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
+):
+    user = db.query(UserAccount).filter_by(id=user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    user.team_name = payload.team_name
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.delete("/admin/pipeline-runs/{run_id}", status_code=204)
+def delete_pipeline_run(
+    run_id: UUID,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
+):
+    run = db.query(PipelineRun).filter_by(id=run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Pipeline run not found.")
+    db.query(PredictionPoint).filter_by(pipeline_run_id=run_id).delete(
+        synchronize_session=False
+    )
+    db.query(Target).filter_by(pipeline_run_id=run_id).delete(synchronize_session=False)
+    db.delete(run)
+    db.commit()

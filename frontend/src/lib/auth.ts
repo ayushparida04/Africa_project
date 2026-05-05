@@ -4,6 +4,9 @@ export interface AuthUser {
   token: string;
   role: UserRole;
   name: string;
+  email?: string;
+  id?: string;
+  team_name?: string | null;
 }
 
 const AUTH_STORAGE_KEY = 'habitatscan_auth';
@@ -25,6 +28,10 @@ export function getAuth(): AuthUser | null {
 
 export function clearAuth(): void {
   localStorage.removeItem(AUTH_STORAGE_KEY);
+}
+
+export function getAuthToken(): string | null {
+  return getAuth()?.token ?? null;
 }
 
 export function getRoleHomePath(role: UserRole): string {

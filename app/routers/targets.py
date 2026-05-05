@@ -9,8 +9,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from ..auth_dependencies import require_roles
 from ..database import get_db
-from ..models import PipelineRun, PredictionPoint, Target
+from ..models import PipelineRun, PredictionPoint, Target, UserAccount
 from ..schemas import TargetResponse, TargetStatusUpdate
 
 router = APIRouter(tags=["targets"])
@@ -21,6 +22,9 @@ def list_targets(
     status: str | None = None,
     min_score: float | None = Query(default=None, ge=0.0, le=1.0),
     db: Session = Depends(get_db),
+    _: UserAccount = Depends(
+        require_roles("admin", "field_worker", "pipeline_operator")
+    ),
 ):
     query = db.query(Target)
     if status:
@@ -39,6 +43,7 @@ def list_targets(
                     "priority_score": target.priority_score,
                     "status": target.status,
                     "cluster_id": target.cluster_id,
+                    "assigned_team": target.assigned_team,
                     "notes": target.notes,
                     "proof_photo": target.proof_photo,
                     "created_at": target.created_at.isoformat(),
@@ -62,6 +67,7 @@ def list_prediction_points(
     ),
     min_score: float | None = Query(default=None, ge=0.0, le=1.0),
     db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin", "pipeline_operator")),
 ):
     query = db.query(PredictionPoint)
     if run_id:
@@ -101,7 +107,10 @@ def list_prediction_points(
 
 
 @router.get("/prediction-points/runs")
-def list_prediction_point_runs(db: Session = Depends(get_db)):
+def list_prediction_point_runs(
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin", "pipeline_operator")),
+):
     points = db.query(PredictionPoint).all()
     if not points:
         return []
@@ -146,7 +155,10 @@ def list_prediction_point_runs(db: Session = Depends(get_db)):
 
 @router.patch("/targets/{target_id}", response_model=TargetResponse)
 def update_target_status(
-    target_id: str, payload: TargetStatusUpdate, db: Session = Depends(get_db)
+    target_id: str,
+    payload: TargetStatusUpdate,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin", "field_worker")),
 ):
     target = db.query(Target).filter_by(id=target_id).first()
     if not target:
@@ -168,6 +180,7 @@ def update_target_status(
 def export_targets(
     format: str = Query(default="csv", pattern="^(csv|geojson)$"),
     db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
 ):
     targets = db.query(Target).all()
 
@@ -221,6 +234,7 @@ def export_targets(
                 "priority_score": target.priority_score,
                 "status": target.status,
                 "cluster_id": target.cluster_id,
+                "assigned_team": target.assigned_team,
                 "notes": (target.notes or ""),
                 "created_at": target.created_at.isoformat(),
                 "updated_at": target.updated_at.isoformat(),

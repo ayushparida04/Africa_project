@@ -13,3 +13,5 @@ pytest
 httpx
 earthengine-api
 geemap
+passlib[bcrypt]
+python-jose[cryptography]

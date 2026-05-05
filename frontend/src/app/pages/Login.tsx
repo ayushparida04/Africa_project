@@ -4,8 +4,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
-import { mockUsers } from '../../lib/mockData';
 import { saveAuth, getRoleHomePath } from '../../lib/auth';
+import { loginApi } from '../../lib/api';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -19,23 +19,19 @@ export default function Login() {
     setError('');
     setIsLoading(true);
     
-    // Simulate API call delay
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    
-    // Check credentials
-    const user = mockUsers.find(
-      (u) => u.email === email && u.password === password
-    );
-    
-    if (user) {
+    try {
+      const response = await loginApi({ email, password });
       saveAuth({
-        token: user.token,
-        role: user.role,
-        name: user.name,
+        token: response.token,
+        role: response.user.role,
+        name: response.user.name,
+        email: response.user.email,
+        id: response.user.id,
+        team_name: response.user.team_name,
       });
-      navigate(getRoleHomePath(user.role));
-    } else {
-      setError('Invalid email or password');
+      navigate(getRoleHomePath(response.user.role));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid email or password');
       setIsLoading(false);
     }
   };
@@ -107,13 +103,8 @@ export default function Login() {
             </Button>
           </form>
           
-          <div className="mt-6 pt-6 border-t border-[#30363D]">
-            <p className="text-xs text-[#8B949E] mb-2">Demo credentials:</p>
-            <div className="space-y-1 text-xs font-mono text-[#8B949E]">
-              <div>field@malaria.org / password</div>
-              <div>admin@malaria.org / password</div>
-              <div>pipeline@malaria.org / password</div>
-            </div>
+          <div className="mt-6 pt-6 border-t border-[#30363D] text-xs text-[#8B949E]">
+            Use your issued account credentials.
           </div>
         </CardContent>
       </Card>

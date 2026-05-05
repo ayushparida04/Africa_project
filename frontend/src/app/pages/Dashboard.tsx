@@ -7,9 +7,21 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Button } from '../components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
 import { Habitat } from '../../lib/mockData';
 import { loadHabitats } from '../../lib/habitatStore';
-import { fetchAdminStats, triggerGEEPipeline, type AdminStats, type GEEPipelineResult } from '../../lib/api';
+import {
+  createAdminUser,
+  deletePipelineRun,
+  fetchAdminStats,
+  fetchAdminUsers,
+  triggerGEEPipeline,
+  updateAdminUserTeam,
+  type AdminStats,
+  type AdminUser,
+  type GEEPipelineResult,
+} from '../../lib/api';
 import { HABITATS_SYNC_CHANNEL } from '../../lib/habitatSync';
 import { writeLastPipelineRegion } from '../../lib/lastPipelineRegion';
 
@@ -27,6 +39,11 @@ export default function Dashboard() {
   const [isRunningAnalysis, setIsRunningAnalysis] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<GEEPipelineResult | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
+  const [newWorkerName, setNewWorkerName] = useState('');
+  const [newWorkerEmail, setNewWorkerEmail] = useState('');
+  const [newWorkerPassword, setNewWorkerPassword] = useState('');
+  const [newWorkerTeam, setNewWorkerTeam] = useState('');
 
   const handleRunAnalysis = async () => {
     if (!selectedRegion) return;
@@ -71,6 +88,7 @@ export default function Dashboard() {
       const [freshHabitats] = await Promise.all([
         loadHabitats(),
         fetchAdminStats().then(setApiStats).catch(() => { }),
+        fetchAdminUsers().then(setAdminUsers).catch(() => { }),
       ]);
       setHabitats(freshHabitats);
     } finally {
@@ -162,6 +180,33 @@ export default function Dashboard() {
     const diff = Date.now() - lastUpdated.getTime();
     const minutes = Math.floor(diff / 60000);
     return minutes === 0 ? 'Just now' : `${minutes} min${minutes > 1 ? 's' : ''} ago`;
+  };
+
+  const handleCreateFieldWorker = async () => {
+    if (!newWorkerName.trim() || !newWorkerEmail.trim() || !newWorkerPassword.trim()) return;
+    await createAdminUser({
+      full_name: newWorkerName.trim(),
+      email: newWorkerEmail.trim().toLowerCase(),
+      password: newWorkerPassword,
+      role: 'field_worker',
+      team_name: newWorkerTeam.trim() || null,
+    });
+    setNewWorkerName('');
+    setNewWorkerEmail('');
+    setNewWorkerPassword('');
+    setNewWorkerTeam('');
+    await refreshData({ silent: true });
+  };
+
+  const handleUpdateWorkerTeam = async (userId: string, teamName: string) => {
+    await updateAdminUserTeam(userId, teamName.trim() || null);
+    await refreshData({ silent: true });
+  };
+
+  const handleDeleteRun = async (runId: string) => {
+    if (!window.confirm('Delete this pipeline run and its generated points/targets?')) return;
+    await deletePipelineRun(runId);
+    await refreshData({ silent: true });
   };
 
 
@@ -390,6 +435,113 @@ export default function Dashboard() {
                   <div className="text-xs text-[#8B949E] mt-1">{analysisError}</div>
                 </div>
               )}
+            </CardContent>
+          </Card>
+
+          <Card className="bg-[#161B22] border-[#30363D]">
+            <CardHeader>
+              <CardTitle className="text-[#E6EDF3]">Field Worker Accounts</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-4 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-[#8B949E]">Full name</Label>
+                  <Input value={newWorkerName} onChange={(e) => setNewWorkerName(e.target.value)} className="bg-[#0D1117] border-[#30363D] text-[#E6EDF3]" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[#8B949E]">Email</Label>
+                  <Input value={newWorkerEmail} onChange={(e) => setNewWorkerEmail(e.target.value)} className="bg-[#0D1117] border-[#30363D] text-[#E6EDF3]" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[#8B949E]">Password</Label>
+                  <Input type="password" value={newWorkerPassword} onChange={(e) => setNewWorkerPassword(e.target.value)} className="bg-[#0D1117] border-[#30363D] text-[#E6EDF3]" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[#8B949E]">Team</Label>
+                  <Input value={newWorkerTeam} onChange={(e) => setNewWorkerTeam(e.target.value)} className="bg-[#0D1117] border-[#30363D] text-[#E6EDF3]" />
+                </div>
+              </div>
+              <div>
+                <Button onClick={() => void handleCreateFieldWorker()} className="bg-[#58A6FF] hover:bg-[#58A6FF]/90 text-[#0D1117]">
+                  Create Field Worker
+                </Button>
+              </div>
+              <div className="border border-[#30363D] rounded-lg overflow-hidden">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-[#30363D]">
+                      <TableHead className="text-[#8B949E]">Name</TableHead>
+                      <TableHead className="text-[#8B949E]">Email</TableHead>
+                      <TableHead className="text-[#8B949E]">Role</TableHead>
+                      <TableHead className="text-[#8B949E]">Team</TableHead>
+                      <TableHead className="text-[#8B949E]">Update Team</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {adminUsers.filter((u) => u.role === 'field_worker').map((u) => (
+                      <TableRow key={u.id} className="border-[#30363D]">
+                        <TableCell className="text-[#E6EDF3]">{u.full_name}</TableCell>
+                        <TableCell className="text-[#8B949E]">{u.email}</TableCell>
+                        <TableCell className="text-[#8B949E]">{u.role}</TableCell>
+                        <TableCell className="text-[#E6EDF3]">{u.team_name || 'Unassigned'}</TableCell>
+                        <TableCell>
+                          <div className="flex gap-2">
+                            <Input
+                              defaultValue={u.team_name || ''}
+                              className="bg-[#0D1117] border-[#30363D] text-[#E6EDF3]"
+                              onBlur={(e) => {
+                                if ((u.team_name || '') !== e.target.value) {
+                                  void handleUpdateWorkerTeam(u.id, e.target.value);
+                                }
+                              }}
+                            />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="bg-[#161B22] border-[#30363D]">
+            <CardHeader>
+              <CardTitle className="text-[#E6EDF3]">Pipeline Runs (Admin)</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="border border-[#30363D] rounded-lg overflow-hidden">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-[#30363D]">
+                      <TableHead className="text-[#8B949E]">Run</TableHead>
+                      <TableHead className="text-[#8B949E]">Model</TableHead>
+                      <TableHead className="text-[#8B949E]">Seeds</TableHead>
+                      <TableHead className="text-[#8B949E]">Targets</TableHead>
+                      <TableHead className="text-[#8B949E]">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(apiStats?.pipeline_runs_history ?? []).slice().reverse().map((run) => (
+                      <TableRow key={run.run_id} className="border-[#30363D]">
+                        <TableCell className="text-[#E6EDF3] font-mono text-xs">{run.run_id.slice(0, 8)}</TableCell>
+                        <TableCell className="text-[#8B949E]">{run.model_used}</TableCell>
+                        <TableCell className="text-[#8B949E]">{run.seed_count}</TableCell>
+                        <TableCell className="text-[#8B949E]">{run.targets_generated}</TableCell>
+                        <TableCell>
+                          <Button
+                            variant="outline"
+                            className="border-[#F85149] text-[#F85149] hover:bg-[#F85149]/10"
+                            onClick={() => void handleDeleteRun(run.run_id)}
+                          >
+                            Delete
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             </CardContent>
           </Card>
 

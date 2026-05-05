@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import init_db
-from .routers import admin, data_quality, health, pipeline, regions, seeds, targets
+from .routers import admin, auth, data_quality, health, pipeline, regions, seeds, targets
 
 app = FastAPI(title="Malaria Habitat Similarity Detection API")
 
@@ -21,6 +21,7 @@ def on_startup():
 
 
 app.include_router(health.router)
+app.include_router(auth.router)
 app.include_router(seeds.router)
 app.include_router(pipeline.router)
 app.include_router(targets.router)

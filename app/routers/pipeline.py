@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from geoalchemy2.elements import WKTElement
 from sqlalchemy.orm import Session
 
+from ..auth_dependencies import require_roles
 from ..config import GEE_PROJECT_ID
 from ..database import get_db
-from ..models import PipelineRun, PredictionPoint, Seed, Target
+from ..models import PipelineRun, PredictionPoint, Seed, Target, UserAccount
 from ..schemas import GEEPipelineRequest, SeedFeatureCollection
 from ..services.clustering import cluster_high_risk
 from ..services.feature_extractor import extract_features
@@ -22,14 +23,20 @@ logger = logging.getLogger(__name__)
 
 
 @router.post("/pipeline/ingest")
-def ingest_features(db: Session = Depends(get_db)):
+def ingest_features(
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin", "pipeline_operator")),
+):
     seeds = db.query(Seed).all()
     extracted = extract_features(seeds)
     return {"seeds_processed": len(extracted), "status": "complete"}
 
 
 @router.post("/pipeline/trigger")
-def trigger_pipeline(db: Session = Depends(get_db)):
+def trigger_pipeline(
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin", "pipeline_operator")),
+):
     seeds = db.query(Seed).filter_by(use_in_model=True).all()
     seed_count = len(seeds)
     if seed_count == 0:
@@ -120,7 +127,9 @@ def trigger_pipeline(db: Session = Depends(get_db)):
 
 @router.post("/pipeline/gee/trigger")
 def trigger_gee_pipeline(
-    payload: GEEPipelineRequest, db: Session = Depends(get_db)
+    payload: GEEPipelineRequest,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin", "pipeline_operator")),
 ):
     if not GEE_PROJECT_ID:
         raise HTTPException(
@@ -320,6 +329,7 @@ def trigger_gee_pipeline(
             priority_score=cluster["priority_score"],
             status="pending",
             cluster_id=cluster["cluster_id"],
+            pipeline_run_id=run.id,
             geom=WKTElement(
                 f"POINT({cluster['longitude']} {cluster['latitude']})", srid=4326
             ),
@@ -394,7 +404,10 @@ def trigger_gee_pipeline(
 
 
 @router.get("/pipeline/gee/status/{job_id}")
-def gee_status(job_id: str):
+def gee_status(
+    job_id: str,
+    _: UserAccount = Depends(require_roles("admin", "pipeline_operator")),
+):
     job = GEE_JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -403,7 +416,9 @@ def gee_status(job_id: str):
 
 @router.post("/pipeline/sam/trigger")
 def trigger_sam_pipeline(
-    payload: GEEPipelineRequest, db: Session = Depends(get_db)
+    payload: GEEPipelineRequest,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin", "pipeline_operator")),
 ):
     """
     Deterministic SAM (Spectral Angle Mapper) pipeline.
@@ -558,6 +573,7 @@ def trigger_sam_pipeline(
             priority_score=cluster["priority_score"],
             status="pending",
             cluster_id=cluster["cluster_id"],
+            pipeline_run_id=run.id,
             geom=WKTElement(
                 f"POINT({cluster['longitude']} {cluster['latitude']})", srid=4326
             ),

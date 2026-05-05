@@ -1,18 +1,59 @@
 import type { Habitat, GroundTruthPoint, PipelineRun } from './mockData';
 import { getRiskLevel } from './risk';
+import { clearAuth, getAuthToken } from './auth';
 
 const API_BASE = '/api';
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...init?.headers,
+    },
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
+    if (res.status === 401) {
+      clearAuth();
+    }
     throw new Error(`API ${res.status}: ${body}`);
   }
+  if (res.status === 204) {
+    return undefined as T;
+  }
   return res.json();
+}
+
+export interface LoginPayload {
+  email: string;
+  password: string;
+}
+
+export interface AuthUserResponse {
+  id: string;
+  email: string;
+  role: 'field_worker' | 'admin' | 'pipeline_operator';
+  name: string;
+  team_name: string | null;
+}
+
+export interface LoginResponse {
+  token: string;
+  user: AuthUserResponse;
+}
+
+export async function loginApi(payload: LoginPayload): Promise<LoginResponse> {
+  return apiFetch<LoginResponse>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchMe(): Promise<AuthUserResponse> {
+  return apiFetch<AuthUserResponse>('/auth/me');
 }
 
 // ── Targets → Habitats ──────────────────────────────────────────────
@@ -24,6 +65,7 @@ export interface ApiTarget {
   priority_score: number;
   status: string;
   cluster_id: number | null;
+  assigned_team?: string | null;
   notes: string | null;
   proof_photo: string | null;
   created_at: string;
@@ -76,7 +118,7 @@ function targetToHabitat(f: ApiTargetFeature, index: number): Habitat {
     probability: resolvedStatus === 'treated' ? 0 : score,
     risk_level: riskLevel,
     status: resolvedStatus,
-    assigned_team: `Team ${String.fromCharCode(65 + (index % 4))}`,
+    assigned_team: p.assigned_team ?? `Team ${String.fromCharCode(65 + (index % 4))}`,
     last_updated: p.updated_at,
     notes: p.notes ?? '',
     proof_photo: p.proof_photo ?? undefined,
@@ -359,6 +401,48 @@ export interface AdminStats {
 
 export async function fetchAdminStats(): Promise<AdminStats> {
   return apiFetch<AdminStats>('/admin/stats');
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  role: 'field_worker' | 'admin' | 'pipeline_operator';
+  full_name: string;
+  team_name: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export async function fetchAdminUsers(): Promise<AdminUser[]> {
+  return apiFetch<AdminUser[]>('/admin/users');
+}
+
+export interface AdminCreateUserPayload {
+  email: string;
+  password: string;
+  role: 'field_worker' | 'pipeline_operator';
+  full_name: string;
+  team_name?: string | null;
+}
+
+export async function createAdminUser(payload: AdminCreateUserPayload): Promise<AdminUser> {
+  return apiFetch<AdminUser>('/admin/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminUserTeam(userId: string, team_name: string | null): Promise<AdminUser> {
+  return apiFetch<AdminUser>(`/admin/users/${encodeURIComponent(userId)}/team`, {
+    method: 'PATCH',
+    body: JSON.stringify({ team_name }),
+  });
+}
+
+export async function deletePipelineRun(runId: string): Promise<void> {
+  await apiFetch<void>(`/admin/pipeline-runs/${encodeURIComponent(runId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function fetchPipelineRunHistory(): Promise<PipelineRunHistoryItem[]> {

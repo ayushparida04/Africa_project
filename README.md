@@ -77,6 +77,10 @@ The repository **ignores** the `credentials/` directory so keys are never commit
    | `GEE_PROJECT_ID` | Google Cloud **Project ID** with Earth Engine enabled. |
    | `GEE_SERVICE_ACCOUNT_EMAIL` | The `client_email` value from the JSON key file. |
    | `GEE_SERVICE_ACCOUNT_FILE` | Filesystem path to the JSON key (see §3). |
+   | `AUTH_SECRET_KEY` | Secret used to sign auth tokens. Set a long random value in production. |
+   | `AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` | Token TTL in minutes (default 1440). |
+   | `BOOTSTRAP_ADMIN_EMAIL` | Initial admin account email created automatically at startup if missing. |
+   | `BOOTSTRAP_ADMIN_PASSWORD` | Initial admin password (change immediately in production). |
 
 Example **Docker** values for GEE paths:
 

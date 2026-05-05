@@ -75,3 +75,45 @@ class TargetResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class AuthUserResponse(BaseModel):
+    id: UUID
+    email: str
+    role: Literal["field_worker", "admin", "pipeline_operator"]
+    name: str
+    team_name: str | None = None
+
+
+class LoginResponse(BaseModel):
+    token: str
+    user: AuthUserResponse
+
+
+class AdminCreateUserRequest(BaseModel):
+    email: str
+    password: str = Field(min_length=8)
+    role: Literal["field_worker", "pipeline_operator"] = "field_worker"
+    full_name: str
+    team_name: str | None = None
+
+
+class AdminUpdateTeamRequest(BaseModel):
+    team_name: str | None = None
+
+
+class AdminUserResponse(BaseModel):
+    id: UUID
+    email: str
+    role: str
+    full_name: str
+    team_name: str | None = None
+    is_active: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}

@@ -5,8 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from geoalchemy2.elements import WKTElement
 from sqlalchemy.orm import Session
 
+from ..auth_dependencies import require_roles
 from ..database import get_db
-from ..models import Seed
+from ..models import Seed, UserAccount
 from ..schemas import SeedFeatureCollection, SeedUseInModelUpdate
 
 router = APIRouter(tags=["seeds"])
@@ -24,7 +25,11 @@ def _has_seed_near(db: Session, latitude: float, longitude: float) -> bool:
 
 
 @router.post("/seeds")
-def create_seeds(payload: SeedFeatureCollection, db: Session = Depends(get_db)):
+def create_seeds(
+    payload: SeedFeatureCollection,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
+):
     inserted = 0
     skipped = 0
     new_seeds: list[Seed] = []
@@ -75,6 +80,7 @@ def create_seeds(payload: SeedFeatureCollection, db: Session = Depends(get_db)):
 def list_seeds(
     label: int | None = Query(default=None, ge=0, le=1),
     db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
 ):
     query = db.query(Seed)
     if label is not None:
@@ -110,7 +116,11 @@ def list_seeds(
 
 
 @router.delete("/seeds/{seed_id}", status_code=204)
-def delete_seed(seed_id: UUID, db: Session = Depends(get_db)):
+def delete_seed(
+    seed_id: UUID,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
+):
     seed = db.query(Seed).filter_by(id=seed_id).first()
     if not seed:
         raise HTTPException(status_code=404, detail="Seed not found.")
@@ -120,7 +130,10 @@ def delete_seed(seed_id: UUID, db: Session = Depends(get_db)):
 
 @router.patch("/seeds/{seed_id}")
 def patch_seed(
-    seed_id: UUID, payload: SeedUseInModelUpdate, db: Session = Depends(get_db)
+    seed_id: UUID,
+    payload: SeedUseInModelUpdate,
+    db: Session = Depends(get_db),
+    _: UserAccount = Depends(require_roles("admin")),
 ):
     """Persist ``use_in_model`` with a bulk UPDATE so toggles reliably affect pipeline runs."""
     updated = db.query(Seed).filter_by(id=seed_id).update(
