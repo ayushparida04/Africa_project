@@ -53,7 +53,7 @@ frontend/
         ├── routes.ts             # createBrowserRouter route definitions
         │
         ├── pages/
-        │   ├── Login.tsx         # Demo credential login form
+        │   ├── Login.tsx         # API login form (POST /auth/login)
         │   ├── MapView.tsx       # Field worker: map + habitat detail panel
         │   ├── Dashboard.tsx     # Admin: stats, charts, habitat table
         │   ├── TrainingData.tsx  # Admin: ground-truth management + model retraining
@@ -108,22 +108,21 @@ frontend/
 
 ### Auth Flow
 
-1. **Login** validates credentials against `mockUsers` in `mockData.ts`.
-2. On success, `saveAuth()` writes `{ token, role, name }` to `localStorage` key `habitatscan_auth`.
+1. **Login** calls `POST /api/auth/login` via `loginApi()` in `api.ts` (Vite proxies `/api` → backend).
+2. On success, `saveAuth()` writes `{ token, role, name, email, id, team_name }` to `localStorage` key `habitatscan_auth`.
 3. **`Root.tsx`** runs auth checks on every navigation:
    - Unauthenticated + protected path → redirect `/login`
    - Authenticated + `/` or `/login` → redirect to role home
    - Authenticated + path outside role allowlist → redirect to role home
 4. Role home paths: `field_worker` → `/map`, `admin` → `/dashboard`, `pipeline_operator` → `/pipeline`.
 5. **`clearAuth()`** removes the localStorage entry; `Navbar` sign-out calls it.
+6. API requests attach `Authorization: Bearer <token>` from `getAuthToken()` in `api.ts`.
 
-### Demo Credentials
+### First-time sign-in
 
-| Role | Email | Password |
-|------|-------|----------|
-| Field Worker | `amara@malaria.org` | `password` |
-| Admin | `dr.okafor@malaria.org` | `password` |
-| Pipeline Operator | `kofi@malaria.org` | `password` |
+Use the bootstrap admin account created by the API on startup (see root `README.md` and `.env.example`: `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD`). Create field-worker and pipeline-operator accounts from the Admin dashboard after login.
+
+`mockData.ts` still holds **UI fallback types and demo map points** when the API is unreachable; it is not used for authentication.
 
 ---
 
@@ -136,8 +135,8 @@ There is **no** Redux, Zustand, or React Context. State is managed through:
 - Functions: `saveAuth`, `getAuth`, `clearAuth`, `getRoleHomePath`.
 
 ### `src/lib/habitatStore.ts` — Application Data
-- Module-level mutable arrays (`habitats`, `groundTruthPoints`) initialized from `mockData.ts`.
-- **Not persisted** — resets on full page reload.
+- Loads habitats and ground-truth points from the API when available; falls back to `mockData.ts` if the backend is down.
+- Session overrides for `use_in_model` are stored in `sessionStorage`.
 - Habitat API: `getAllHabitats`, `getHabitatById`, `updateHabitatStatus`, `updateHabitatNotes`, `updateHabitatPhoto`.
 - Ground truth API: `getAllGroundTruthPoints`, `addGroundTruthPoints`, `deleteGroundTruthPoint`, `getGroundTruthCount`.
 - Pages poll the store or call it on user action; Dashboard refreshes every 5 minutes via `setInterval`.

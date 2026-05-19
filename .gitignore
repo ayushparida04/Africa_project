@@ -1,4 +1,9 @@
 credentials/
+# Local field / training survey data (never commit)
+/data/
+*.xlsx
+*.xls
+kenya_seeds.geojson
 .env
 .env.*
 !.env.example

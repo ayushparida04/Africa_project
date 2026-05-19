@@ -47,7 +47,7 @@ Until that registration succeeds, `ee.Initialize` in the app will fail even with
 
 ## 3. Credentials folder (JSON key)
 
-The repository **ignores** the `credentials/` directory so keys are never committed.
+The repository **ignores** the `credentials/` directory so keys are never committed. Field survey files (`.geojson`, `.xlsx`, `data/`) are also gitignored — upload seeds through the API or keep datasets local only.
 
 1. At the **repository root**, create a folder named `credentials`.
 2. Place your downloaded JSON key inside it, e.g. `credentials/gee-service-account.json`.
